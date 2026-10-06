@@ -82,9 +82,11 @@ class MusicCog(commands.Cog):
     async def voice_stop(self, guild: discord.Guild):
         """Stop triggered by voice command."""
         vc = guild.voice_client
+        # Clear first: vc.stop() fires the `after` callback which would
+        # otherwise start the next queued track.
+        self.reset()
         if vc and (vc.is_playing() or vc.is_paused()):
             vc.stop()
-        self.reset()
 
     def _check_listening(self) -> bool:
         voice_cog = self.bot.get_cog("VoiceCog")
@@ -202,9 +204,11 @@ class MusicCog(commands.Cog):
     @app_commands.command(name="stop", description="Stop music and clear queue")
     async def stop(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
+        # Clear first: vc.stop() fires the `after` callback which would
+        # otherwise start the next queued track.
+        self.reset()
         if vc and (vc.is_playing() or vc.is_paused()):
             vc.stop()
-        self.reset()
         await interaction.response.send_message("Stopped and cleared queue.", ephemeral=True)
 
     @app_commands.command(name="np", description="Show now playing")
@@ -213,7 +217,7 @@ class MusicCog(commands.Cog):
             await interaction.response.send_message("Nothing is playing.", ephemeral=True)
             return
         track = self.now_playing
-        duration = track.get("duration", 0)
+        duration = int(track.get("duration") or 0)
         mins, secs = divmod(duration, 60)
         await interaction.response.send_message(
             f"**{track['title']}** [{mins}:{secs:02d}] "
