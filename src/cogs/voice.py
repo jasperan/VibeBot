@@ -332,7 +332,9 @@ class VoiceCog(commands.Cog):
     async def _handle_utterance(self, pcm_16k_mono: bytes,
                                 voice_client: discord.VoiceClient):
         self._current_guild = voice_client.guild
-        self._pending_actions = []
+        me = asyncio.current_task()
+        actions: list = []
+        self._pending_actions = actions
 
         source = PCMStreamSource()
         if voice_client.is_playing():
@@ -347,11 +349,12 @@ class VoiceCog(commands.Cog):
                 if not self._is_responding:
                     break  # Barge-in happened
                 source.feed(audio_chunk)
-        except asyncio.CancelledError:
-            pass
         finally:
+            # A cancelled (superseded) task must not clobber its successor's state
+            # nor run actions; CancelledError propagates.
             source.finish()
-            self._is_responding = False
+            if self._response_task is me or self._response_task is None:
+                self._is_responding = False
 
         # Wait for TTS playback to drain, then execute pending music actions
         try:
@@ -359,12 +362,13 @@ class VoiceCog(commands.Cog):
         except asyncio.TimeoutError:
             log.warning("TTS drain timeout, proceeding with pending actions")
 
-        for action in self._pending_actions:
+        for action in actions:
             try:
                 await action()
             except Exception as e:
                 log.warning("Pending action failed: %s", e)
-        self._pending_actions = []
+        if self._pending_actions is actions:
+            self._pending_actions = []
 
     @staticmethod
     async def _wait_until_drained(voice_client: discord.VoiceClient):

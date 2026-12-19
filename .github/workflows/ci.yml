@@ -1,0 +1,19 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: ffmpeg (a music test spawns it)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv sync --frozen
+      - name: config template (tests/test_e2e_real.py reads config.yaml; the template makes those tests skip)
+        run: cp config.example.yaml config.yaml
+      - name: unit tests (no live Ollama/Discord here; YouTube search is network-dependent)
+        run: uv run pytest tests/ -q --deselect tests/test_e2e_real.py::test_youtube_search_real

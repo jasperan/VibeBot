@@ -86,3 +86,39 @@ def test_pipeline_has_tools_wired():
     cog = VoiceCog(bot)
     assert cog._pipeline.tools == MUSIC_TOOLS
     assert cog._pipeline.tool_executor is not None
+
+
+@pytest.mark.asyncio
+async def test_superseded_utterance_does_not_run_actions_or_clear_flag():
+    import asyncio
+    from src.cogs.voice import VoiceCog
+    bot = MagicMock()
+    bot.config = _make_bot_config()
+    cog = VoiceCog(bot)
+    ran = []
+
+    async def slow_pipeline(pcm):
+        cog._pending_actions.append(lambda: _record(ran))
+        await asyncio.sleep(10)
+        yield b""
+
+    async def _record(lst):
+        lst.append(1)
+
+    cog._pipeline.process_utterance = slow_pipeline
+    vc = MagicMock()
+    vc.is_playing.return_value = False
+    vc.is_connected.return_value = True
+
+    cog._dispatch_utterance(b"x", vc)
+    old = cog._response_task
+    await asyncio.sleep(0.01)
+    cog._dispatch_utterance(b"y", vc)
+    new = cog._response_task
+    await asyncio.sleep(0.01)
+    assert old.cancelled()
+    assert ran == []
+    assert cog._is_responding is True  # successor's flag intact
+    new.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await new

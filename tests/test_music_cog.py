@@ -167,6 +167,27 @@ async def test_voice_play_no_results():
     assert cog.is_playing is False
 
 
+@pytest.mark.asyncio
+async def test_voice_stop_clears_queue_before_stopping_player():
+    """vc.stop() fires the after-callback; the queue must already be empty
+    or the next queued track would start."""
+    from src.cogs.music import MusicCog
+    bot = MagicMock()
+    bot.config = {"music": {"max_queue_size": 50, "default_volume": 0.5}}
+    cog = MusicCog(bot)
+    cog.queue.append({"title": "next", "url": "http://x"})
+    cog.is_playing = True
+    guild = MagicMock()
+    vc = guild.voice_client
+    vc.is_playing.return_value = True
+    started = []
+    cog._start_track = lambda g, t: started.append(t)
+    vc.stop.side_effect = lambda: cog._play_next(guild)
+    await cog.voice_stop(guild)
+    assert started == []
+    assert cog.is_playing is False
+
+
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:8000/v1/models",
     "https://169.254.169.254/latest/meta-data/",
