@@ -1,0 +1,141 @@
+"""Streaming chat with tool calls, for Ollama and for OpenAI-compatible servers."""
+
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+
+import httpx
+
+from vibebot.config import LLMSettings
+from vibebot.errors import BackendError
+
+
+@dataclass
+class ToolCall:
+    name: str
+    arguments: dict = field(default_factory=dict)
+
+
+class ChatModel:
+    def __init__(self, settings: LLMSettings):
+        self._settings = settings
+        self._url = settings.base_url.rstrip("/")
+        if settings.backend == "ollama":
+            self._url = self._url.removesuffix("/v1")
+        headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
+        # Loading a model into the GPU can take a minute; an unreachable server should not.
+        self._http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5), headers=headers)
+        # vLLM switches Qwen's thinking off with this; some other servers reject unknown fields.
+        self._template_options = {"chat_template_kwargs": {"enable_thinking": False}}
+        self.name = f"{settings.model} at {self._url}"
+
+    async def stream(
+        self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None
+    ) -> AsyncIterator[str | ToolCall]:
+        """Yields text as it is generated, and tool calls once they are complete."""
+        limit = max_tokens or self._settings.max_tokens
+        parts = self._ollama if self._settings.backend == "ollama" else self._openai
+        try:
+            async for part in parts(messages, tools, limit):
+                yield part
+        except httpx.HTTPError as e:
+            raise BackendError(
+                f"the language model is not answering at {self._url} ({type(e).__name__})"
+            ) from e
+        except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError) as e:
+            raise BackendError(f"unexpected reply from the language model at {self._url}: {e!r}") from e
+
+    async def complete(self, messages: list[dict], max_tokens: int | None = None) -> str:
+        return "".join([p async for p in self.stream(messages, max_tokens=max_tokens) if isinstance(p, str)])
+
+    async def warm_up(self) -> None:
+        await self.complete([{"role": "user", "content": "Hi"}], max_tokens=1)
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def _ollama(self, messages, tools, limit) -> AsyncIterator[str | ToolCall]:
+        request = {
+            "model": self._settings.model,
+            "messages": messages,
+            "think": False,
+            "keep_alive": "30m",
+            "options": {"num_predict": limit},
+        }
+        if tools:
+            request["tools"] = tools
+        async with self._http.stream("POST", f"{self._url}/api/chat", json=request) as response:
+            await self._check(response)
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if "error" in event:
+                    raise BackendError(f"the language model failed: {event['error']}")
+                message = event.get("message") or {}
+                if message.get("content"):
+                    yield message["content"]
+                for call in message.get("tool_calls") or []:
+                    yield ToolCall(call["function"]["name"], call["function"].get("arguments") or {})
+
+    async def _openai(self, messages, tools, limit) -> AsyncIterator[str | ToolCall]:
+        request = {
+            "model": self._settings.model,
+            "messages": messages,
+            "max_tokens": limit,
+            "stream": True,
+            **self._template_options,
+        }
+        if tools:
+            request |= {"tools": tools, "tool_choice": "auto"}
+        calls: dict[int, dict] = {}
+        async with self._http.stream("POST", f"{self._url}/chat/completions", json=request) as response:
+            rejected = response.status_code in (400, 422) and bool(self._template_options)
+            if rejected and "chat_template_kwargs" in (await response.aread()).decode(errors="replace"):
+                self._template_options = {}
+            else:
+                await self._check(response)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:") or (data := line[5:].strip()) == "[DONE]":
+                        continue
+                    event = json.loads(data)
+                    if "error" in event:
+                        raise BackendError(f"the language model failed: {event['error']}")
+                    if not event.get("choices"):
+                        continue
+                    delta = event["choices"][0].get("delta") or {}
+                    if delta.get("content"):
+                        yield delta["content"]
+                    for piece in delta.get("tool_calls") or []:
+                        call = calls.setdefault(piece.get("index", 0), {"name": "", "arguments": ""})
+                        function = piece.get("function") or {}
+                        call["name"] += function.get("name") or ""
+                        call["arguments"] += function.get("arguments") or ""
+                for call in calls.values():
+                    yield ToolCall(call["name"], _arguments(call["arguments"]))
+                return
+        async for part in self._openai(messages, tools, limit):
+            yield part
+
+    async def _check(self, response: httpx.Response) -> None:
+        if response.is_success:
+            return
+        body = (await response.aread()).decode(errors="replace")
+        try:
+            error = json.loads(body)["error"]
+            body = error["message"] if isinstance(error, dict) else error
+        except (ValueError, KeyError, TypeError):
+            pass
+        hint = ""
+        if response.status_code == 404 and self._settings.backend == "ollama":
+            hint = f" (try: ollama pull {self._settings.model})"
+        raise BackendError(f"the language model said: {str(body)[:200] or response.status_code}{hint}")
+
+
+def _arguments(text: str) -> dict:
+    """Small models sometimes write broken JSON; the tool then complains about what is missing."""
+    try:
+        arguments = json.loads(text or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return arguments if isinstance(arguments, dict) else {}
