@@ -1,25 +1,19 @@
 #!/bin/bash
+# Installs the dependencies into .venv and creates config.yaml. Safe to run again.
 set -euo pipefail
-echo "Setting up VibeBot..."
+cd "$(dirname "$0")"
 
-# Install Python deps with uv (creates .venv from pyproject.toml + uv.lock)
-if ! command -v uv &>/dev/null; then
-    echo "ERROR: uv not found. Install it from https://docs.astral.sh/uv/"
+if ! command -v uv >/dev/null; then
+    echo "uv is missing. Install it first: https://docs.astral.sh/uv/getting-started/installation/" >&2
     exit 1
 fi
-uv sync
+uv sync --extra local
 
-# Check FFmpeg
-if ! command -v ffmpeg &>/dev/null; then
-    echo "WARNING: FFmpeg not found. Music playback requires FFmpeg."
-    echo "Install with: sudo apt install ffmpeg"
-fi
-
-# Config
 if [ ! -f config.yaml ]; then
-    cp config.example.yaml config.yaml
-    echo "Created config.yaml from template. Edit it with your Discord token."
+    install -m 600 config.example.yaml config.yaml
+    echo "Created config.yaml."
 fi
-
-echo "Done."
-echo "Run with: uv run python -m src.bot"
+if ! command -v ffmpeg >/dev/null; then
+    echo "FFmpeg is missing: apt install ffmpeg, or brew install ffmpeg opus"
+fi
+echo "Next: put your bot token in config.yaml, then run  uv run vibebot check"

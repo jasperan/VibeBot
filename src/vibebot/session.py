@@ -10,19 +10,21 @@ import discord
 
 from vibebot import asr, llm, tts
 from vibebot.config import Settings
-from vibebot.conversation import PERSONALITIES, History, SentenceSplitter, mentions
+from vibebot.conversation import PERSONALITIES, History, Line, SentenceSplitter, clauses, mentions
 from vibebot.errors import BackendError
 from vibebot.llm import ToolCall
 from vibebot.mixer import Mixer, SpeechResampler
-from vibebot.music import MusicError, Player, find
+from vibebot.music import MusicError, Player
 from vibebot.receive import SpeechSink, VoiceClient
 from vibebot.services import Services
 from vibebot.turns import TurnDetector
 
 log = logging.getLogger(__name__)
 
-FOLLOW_UP_SECONDS = 20  # after an answer, the same person can go on without saying the name again
+FOLLOW_UP_SECONDS = 10  # after an answer, the same person can go on without saying the name again
 ALONE_SECONDS = 60
+VOLUME_STEP = 15
+HURRY_SECONDS = 1.5
 
 
 def _tool(name: str, description: str, **properties: dict) -> dict:
@@ -43,22 +45,29 @@ TOOLS = [
     _tool("pause_music", "Pause the music."),
     _tool("resume_music", "Resume the paused music."),
     _tool("stop_music", "Stop the music and clear the queue."),
+    # Small models get "a bit quieter" wrong when they have to work out a number.
+    _tool("music_quieter", "Turn the music down."),
+    _tool("music_louder", "Turn the music up."),
     _tool(
         "set_volume",
-        "Set the music volume.",
-        percent={"type": "number", "description": "0 is silent, 100 is full volume"},
+        "Set the music to an exact volume. Only when a number was said.",
+        percent={"type": "number", "description": "0 to 100"},
     ),
 ]
 
 
 def music_situation(player: Player) -> str:
     """What the language model knows about the music, for "what song is this?" and "a bit louder"."""
+    manners = (
+        "When the last line asks for a song, or to skip, pause, stop or change the volume, call the matching "
+        "tool, with nothing else. Otherwise leave the music alone and do not offer any."
+    )
     if player.current is None:
-        return f"No music is playing. The volume is {player.volume} percent."
+        return f"No music is playing. The volume is {player.volume} percent. {manners}"
     state = "Paused" if player.paused else "Now playing"
     return (
         f"{state}: {player.current.title}, at volume {player.volume} percent, "
-        f"with {len(player.queue)} more in the queue."
+        f"with {len(player.queue)} more in the queue. {manners}"
     )
 
 
@@ -132,7 +141,7 @@ class Session:
         self.voice = voice
 
         self.mixer = Mixer(settings.music.default_volume, settings.music.duck_to, self._track_ended)
-        self.player = Player(self.mixer, settings.music.max_queue_size, self._wake, self.notify)
+        self.player = Player(self.mixer, settings.music, self._wake, self.notify)
 
         self.listening = False
         self.sink = SpeechSink(self._audio_received)
@@ -147,7 +156,7 @@ class Session:
         self._reply: asyncio.Task | None = None
         self._reply_to: int | None = None
         self._audible = False
-        self._answered_at: dict[int, float] = {}
+        self._answered_at = -FOLLOW_UP_SECONDS
         self._alone: asyncio.TimerHandle | None = None
         self._reported: dict[str, float] = {}
 
@@ -173,7 +182,7 @@ class Session:
         if self._reply:
             self._reply.cancel()
         self._detectors.clear()
-        self._answered_at.clear()
+        self._reply_to = None
         self.history.clear()
 
     async def close(self) -> None:
@@ -321,17 +330,17 @@ class Session:
         mode = self._settings.voice.reply_when
         if mode == "always" or (mode == "auto" and len(self.people()) <= 1):
             return True
-        if user_id == self._reply_to and self._reply and not self._reply.done():
-            return True
-        if time.monotonic() - self._answered_at.get(user_id, -FOLLOW_UP_SECONDS) < FOLLOW_UP_SECONDS:
-            return True
+        if user_id == self._reply_to and self._reply:
+            if not self._reply.done() or time.monotonic() - self._answered_at < FOLLOW_UP_SECONDS:
+                return True
         return mentions(text, self._settings.voice.wake_words)
 
     # -- answering ---------------------------------------------------------------------------------
 
     @property
     def persona(self) -> str:
-        return PERSONALITIES.get(self.personality, self._settings.llm.system_prompt)
+        style = PERSONALITIES.get(self.personality)
+        return " ".join(filter(None, (self._settings.llm.system_prompt, style)))
 
     async def _answer(self, user_id: int, timing: Timing, previous: asyncio.Task | None) -> None:
         if previous and not previous.done():
@@ -343,7 +352,7 @@ class Session:
         completed = False
         try:
             async with asyncio.TaskGroup() as work:
-                work.create_task(self._think(sentences))
+                work.create_task(self._think(line, sentences))
                 work.create_task(self._speak(user_id, sentences, said, timing))
             while self.mixer.speaking and self.voice.is_connected():
                 await asyncio.sleep(0.02)
@@ -357,9 +366,9 @@ class Session:
             self.mixer.hold = False
             if asyncio.current_task() is self._reply:
                 self._audible = False
-            self._answered_at[user_id] = time.monotonic()
+            self._answered_at = time.monotonic()
 
-    async def _think(self, sentences: asyncio.Queue) -> None:
+    async def _think(self, line: Line, sentences: asyncio.Queue) -> None:
         splitter = SentenceSplitter()
         calls: list[ToolCall] = []
         spoke = False
@@ -376,6 +385,7 @@ class Session:
             sentences.put_nowait(sentence)
         for call in calls:
             ok, message = await self.run_tool(call)
+            line.actions.append((call, message))
             if not ok or not spoke:
                 sentences.put_nowait(message)
         sentences.put_nowait(None)
@@ -383,29 +393,36 @@ class Session:
     async def _speak(
         self, user_id: int, sentences: asyncio.Queue, said: list[tuple[str, int]], timing: Timing
     ) -> None:
-        engine = self._engines.tts
         started = time.monotonic()
         while (sentence := await sentences.get()) is not None:
-            asked = time.monotonic()
-            resampler = SpeechResampler(engine.rate)
-            start = None
-            async for chunk in engine.synthesise(sentence):
-                pcm = resampler.feed(chunk)
-                if not said:
-                    timing.thought = asked - started
-                    timing.voiced = time.monotonic() - asked
-                    await self._wait_for_floor(user_id)
-                    self.last_timing = timing
-                    self._audible = self.mixer.hold = True
-                    log.info("Answered in %s", timing)
-                if start is None:
-                    start = self.mixer.speech_queued
-                    said.append((sentence, start))
-                self.mixer.say(pcm)
-                self._wake()
-            self.mixer.say(resampler.feed(b"", last=True))
-            self.mixer.end_sentence()
+            if not said:
+                timing.thought = time.monotonic() - started
+            # The synthesiser finishes a whole piece before it makes a sound. Shorter pieces sound a little
+            # less natural but come sooner, so use them when people would otherwise be waiting.
+            hurry = self.mixer.seconds_ahead < HURRY_SECONDS
+            for piece in clauses(sentence) if hurry else [sentence]:
+                await self._say(user_id, piece, said, timing)
+
+    async def _say(self, user_id: int, text: str, said: list[tuple[str, int]], timing: Timing) -> None:
+        engine = self._engines.tts
+        resampler = SpeechResampler(engine.rate)
+        asked, first = time.monotonic(), True
+        async for chunk in engine.synthesise(text):
+            pcm = resampler.feed(chunk)
+            if not said:
+                timing.voiced = time.monotonic() - asked
+                await self._wait_for_floor(user_id)
+                self.last_timing = timing
+                self._audible = self.mixer.hold = True
+                log.info("Answered in %s", timing)
+            if first:
+                said.append((text, self.mixer.speech_queued))
+                first = False
+            self.mixer.say(pcm)
             self._wake()
+        self.mixer.say(resampler.feed(b"", last=True))
+        self.mixer.end_sentence()
+        self._wake()
 
     async def _wait_for_floor(self, user_id: int) -> None:
         """Do not start talking while the person has gone on talking; a new answer will replace this one."""
@@ -419,7 +436,7 @@ class Session:
         match call.name:
             case "play_music":
                 try:
-                    song = await find(str(call.arguments.get("query") or ""))
+                    song = await player.find(str(call.arguments.get("query") or ""))
                     song.requester = "voice"
                     place = player.add(song)
                 except MusicError as e:
@@ -433,6 +450,9 @@ class Session:
                 return (True, "Here we go.") if player.resume() else (False, "Nothing is paused.")
             case "stop_music":
                 return (True, "Stopped.") if player.stop() else (False, "Nothing is playing.")
+            case "music_quieter" | "music_louder":
+                step = -VOLUME_STEP if call.name == "music_quieter" else VOLUME_STEP
+                return True, f"Volume {player.set_volume(player.volume + step)} percent."
             case "set_volume":
                 try:
                     percent = float(call.arguments["percent"])

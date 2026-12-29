@@ -110,8 +110,12 @@ async def test_in_a_group_it_answers_when_named_and_then_keeps_up_with_that_pers
     await ask(call, ben, speech, "Hey Vibe Bot, who won the game?", "I do not know.")
     await ask(call, ben, speech, "Then guess.", "The blue team.")
     await ask(call, call.ana, speech, "Told you so.")
-
     assert len(call.engines.prompts) == 2
+
+    # Once it talks with Ana, Ben has to say the name again
+    await ask(call, call.ana, speech, "VibeBot, really?", "Really.")
+    await ask(call, ben, speech, "Ana, shall we go?")
+    assert len(call.engines.prompts) == 3
     # It followed the conversation it was not part of
     assert call.engines.prompts[0][1]["content"] == (
         "Ana: Did you see the game last night?\nBen: No, who won?\nBen: Hey Vibe Bot, who won the game?"
@@ -134,7 +138,7 @@ async def song(call, monkeypatch):
     url = f"http://127.0.0.1:{runner.addresses[0][1]}/song.wav"
     queries = []
 
-    def extract(query):
+    def extract(query, cookies_file):
         queries.append(query)
         name = query.removeprefix("ytsearch1:")
         return Song(name, "https://youtu.be/x", url if name != "broken" else url + ".missing", 20)
@@ -174,7 +178,14 @@ async def test_songs_can_be_asked_for_by_voice(call, speech, song):
     assert session(call).history.transcript().endswith("VibeBot: Playing some jazz.")
 
     await ask(call, call.ana, speech, "Louder", ToolCall("set_volume", {"percent": 80}))
+    assert call.engines.prompts[-1][2:5] == [
+        {"role": "assistant", "content": "", "tool_calls": [ToolCall("play_music", {"query": "some jazz"})]},
+        {"role": "tool", "name": "play_music", "content": "Playing some jazz."},
+        {"role": "assistant", "content": "Playing some jazz."},
+    ]
     assert session(call).player.volume == 80
+    await ask(call, call.ana, speech, "A bit less", ToolCall("music_quieter"))
+    assert session(call).player.volume == 65
     await ask(call, call.ana, speech, "Enough", "Fine.", ToolCall("stop_music"))
     assert session(call).player.current is None
 

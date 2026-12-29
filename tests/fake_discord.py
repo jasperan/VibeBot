@@ -272,6 +272,7 @@ class FakeDiscord:
         async for message in ws:
             data = json.loads(message.data)
             if data["op"] == 1:
+                await asyncio.sleep(0.01)  # discord.py misjudges its latency if this is instant
                 await ws.send_json({"op": 11})
             elif data["op"] == 2:
                 await self.dispatch("READY", {

@@ -59,7 +59,7 @@ async def test_ollama_streams_text_and_tool_calls(serve):
         "Put", "ting it on.", ToolCall("play_music", {"query": "x"}),
     ]  # fmt: skip
     assert requests[0]["think"] is False
-    assert requests[0]["options"] == {"num_predict": 200}
+    assert requests[0]["options"] == {"num_predict": 200, "temperature": 0.5}
 
 
 async def test_openai_streams_tool_calls_in_pieces_and_drops_options_a_server_rejects(serve):
@@ -89,6 +89,28 @@ async def test_openai_streams_tool_calls_in_pieces_and_drops_options_a_server_re
     assert await collect(model.stream(MESSAGES)) == expected
     assert await collect(model.stream(MESSAGES)) == expected
     assert ["chat_template_kwargs" in r for r in requests] == [True, False, False]
+
+
+async def test_earlier_tool_use_is_written_the_way_each_server_expects(serve):
+    requests = []
+
+    async def chat(request):
+        requests.append((await request.json())["messages"])
+        return web.Response(text="")
+
+    earlier = [
+        {"role": "assistant", "content": "", "tool_calls": [ToolCall("play_music", {"query": "x"})]},
+        {"role": "tool", "name": "play_music", "content": "Playing x."},
+    ]
+    host = await serve(api__chat=chat, v1__chat__completions=chat)
+    await collect(ChatModel(LLMSettings(base_url=f"http://{host}")).stream(earlier))
+    await collect(ChatModel(LLMSettings(backend="openai", base_url=f"http://{host}/v1")).stream(earlier))
+    ollama, openai = requests
+    assert ollama[0]["tool_calls"] == [{"function": {"name": "play_music", "arguments": {"query": "x"}}}]
+    assert ollama[1] == {"role": "tool", "tool_name": "play_music", "content": "Playing x."}
+    [call] = openai[0]["tool_calls"]
+    assert call["function"] == {"name": "play_music", "arguments": '{"query": "x"}'}
+    assert openai[1] == {"role": "tool", "tool_call_id": call["id"], "content": "Playing x."}
 
 
 async def test_language_model_problems_say_what_to_do(serve):

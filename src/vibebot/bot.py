@@ -11,7 +11,7 @@ from discord.utils import escape_markdown
 from vibebot.config import Settings
 from vibebot.conversation import PERSONALITIES
 from vibebot.errors import BackendError
-from vibebot.music import MusicError, find
+from vibebot.music import MusicError
 from vibebot.receive import VoiceClient
 from vibebot.services import Services, is_healthy
 from vibebot.session import Engines, Session
@@ -214,7 +214,7 @@ class Commands(commands.Cog):
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer()
         session = await self._join(interaction)
-        song = await find(query)
+        song = await session.player.find(query)
         song.requester = interaction.user.display_name
         place = session.player.add(song)
         title = f"**{escape_markdown(song.title)}** [{_clock(song.duration)}]"

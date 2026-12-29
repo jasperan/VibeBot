@@ -6,7 +6,7 @@ import pytest
 from vibebot import config
 from vibebot.asr import transcript_text
 from vibebot.config import ConfigError
-from vibebot.conversation import History, SentenceSplitter, mentions, speakable
+from vibebot.conversation import History, SentenceSplitter, clauses, mentions, speakable
 from vibebot.mixer import FRAME_BYTES, Mixer, SpeechResampler
 from vibebot.music import MusicError, search_query
 from vibebot.turns import FRAME_BYTES as TURN_FRAME
@@ -19,7 +19,7 @@ def test_the_example_config_shows_the_real_defaults(monkeypatch):
     monkeypatch.delenv("DISCORD_TOKEN", raising=False)
     example = config.load("config.example.yaml")
     example.discord.token = ""
-    example.voice.asr_model = example.voice.tts_voice = ""  # the example names what empty means
+    example.voice.tts_voice = ""  # the example names what empty means
     assert example == config.parse(None)
 
 
@@ -135,6 +135,7 @@ def test_somebody_who_never_stops_is_cut_into_pieces(frames):
         ("vibe bot play something", True),
         ("Hey Vibe Bott.", True),
         ("Vybebot, stop", True),
+        ("VibeBotStop.", True),
         ("I like the vibe here", False),
         ("That robot is about to fall", False),
         ("", False),
@@ -156,6 +157,16 @@ def test_sentences_come_out_as_soon_as_they_are_complete():
     ]
     assert out == [[], [], ["Dr. Light says 3.5 km."], ["Is it?"], ["Yes!"], []]
     assert splitter.finish() == ["okay"]
+
+
+def test_long_sentences_can_be_split_into_clauses():
+    assert clauses("Once upon a time, there was a lighthouse, tall and white, on a cliff.") == [
+        "Once upon a time,",
+        "there was a lighthouse,",
+        "tall and white, on a cliff.",
+    ]
+    assert clauses("Well, yes.") == ["Well, yes."]
+    assert clauses("It costs 1,000 euros, sadly.") == ["It costs 1,000 euros, sadly."]
 
 
 @pytest.mark.parametrize(

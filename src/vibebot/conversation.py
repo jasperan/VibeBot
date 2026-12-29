@@ -1,27 +1,26 @@
 """What was said, who it was said to, and how a written answer becomes speech."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+
+from vibebot.llm import ToolCall
 
 # Keep this short. Longer rules about how to write made models describe a song instead of calling the tool that
 # plays it; check changes with scripts/tool_calls.py.
 VOICE_RULES = (
     "What people say reaches you through speech recognition, which mishears words now and then; go with the "
-    "likely meaning. Each line starts with the speaker's name. Answer the way people talk, without markdown "
-    "or emoji."
+    "likely meaning. Each line starts with the speaker's name. Answer the last line; the ones before it may "
+    "be people talking to each other. Talk the way people do, without markdown or emoji."
 )
 
+# Added to the usual persona. As a replacement for it they made models forget their tools.
 PERSONALITIES = {
-    "pirate": "You are VibeBot, a pirate voice assistant. Respond like a swashbuckling sea captain. "
-    "Keep it to one or two sentences.",
-    "shakespeare": "You are VibeBot, speaking in Shakespearean English. Thou art eloquent yet brief. "
-    "One or two sentences.",
-    "sarcastic": "You are VibeBot, dripping with dry sarcasm. Keep responses to one or two sentences.",
-    "zen": "You are VibeBot, a calm zen master. Respond with quiet wisdom and tranquility. "
-    "One or two sentences.",
-    "hype": "You are VibeBot, an extremely enthusiastic hype person. Everything is AMAZING. "
-    "One or two sentences, max energy!",
+    "pirate": "Talk like a swashbuckling pirate captain.",
+    "shakespeare": "Talk in Shakespearean English, eloquent yet brief.",
+    "sarcastic": "Be dripping with dry sarcasm.",
+    "zen": "Talk like a calm zen master, with quiet wisdom.",
+    "hype": "Be an extremely enthusiastic hype person. Everything is AMAZING.",
 }
 
 
@@ -29,6 +28,7 @@ PERSONALITIES = {
 class Line:
     speaker: str | None  # None: the bot itself
     text: str
+    actions: list[tuple[ToolCall, str]] = field(default_factory=list)  # tools it used, and what came of it
 
 
 class History:
@@ -55,9 +55,15 @@ class History:
         self._lines.append(line)
 
     def messages(self, persona: str, situation: str = "") -> list[dict]:
+        """For ChatModel. Tool use has to be in there: shown only the words "Playing Take Five.", models start
+        to announce songs without playing them, or play one when asked for something else."""
         system = "\n\n".join(filter(None, (persona, VOICE_RULES, situation)))
         out = [{"role": "system", "content": system}]
         for line in self._lines:
+            if line.actions:
+                calls = [call for call, _ in line.actions]
+                out.append({"role": "assistant", "content": "", "tool_calls": calls})
+                out += [{"role": "tool", "name": c.name, "content": result} for c, result in line.actions]
             if not line.text:
                 continue
             if line.speaker is None:
@@ -87,7 +93,8 @@ def mentions(text: str, names: list[str]) -> bool:
         for size in {1, 2, len(parts)}:
             for i in range(len(words) - size + 1):
                 candidate = "".join(words[i : i + size])
-                if SequenceMatcher(None, candidate, target).ratio() >= cutoff:
+                glued = len(target) >= 5 and candidate.startswith(target)  # "VibeBotStop."
+                if glued or SequenceMatcher(None, candidate, target).ratio() >= cutoff:
                     return True
     return False
 
@@ -117,6 +124,20 @@ class SentenceSplitter:
     def finish(self) -> list[str]:
         rest, self._text = speakable(self._text), ""
         return [rest] if rest else []
+
+
+def clauses(sentence: str) -> list[str]:
+    """Split at commas, but not into scraps: "Well, yes" stays whole."""
+    pieces = [""]
+    for part in re.split(r"(?<=[,;:])\s+", sentence):
+        if pieces[-1] and len(pieces[-1]) >= 15:
+            pieces.append(part)
+        else:
+            pieces[-1] = f"{pieces[-1]} {part}".strip()
+    if len(pieces) > 1 and len(pieces[-1]) < 15:
+        last = pieces.pop()
+        pieces[-1] += f" {last}"
+    return pieces
 
 
 _EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]+")

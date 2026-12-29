@@ -123,6 +123,11 @@ class Mixer(discord.AudioSource):
         return self._speech_played
 
     @property
+    def seconds_ahead(self) -> float:
+        """How long the speech queued so far will last."""
+        return len(self._speech) / FRAME_BYTES * FRAME_SECONDS
+
+    @property
     def speaking(self) -> bool:
         return len(self._speech) >= FRAME_BYTES
 

@@ -60,10 +60,13 @@ class LocalWhisper:
     """faster-whisper inside this process, on one worker thread."""
 
     def __init__(self, settings: VoiceSettings):
-        self._model_name = settings.asr_model or "small"
         self._device = settings.asr_device
-        self._language = settings.language or None
-        self._hotwords = " ".join(settings.wake_words) or None
+        self._model_name = settings.asr_model or ("base" if self._device == "cpu" else "small")
+        self._language = None if settings.language == "auto" else settings.language
+        # Whisper has never read "VibeBot". Shown it in use, it got the name right in 36 of 36 synthetic test
+        # sentences instead of 23; passing it as a hotword made it drop the name altogether at times.
+        names = settings.wake_words
+        self._prompt = " ".join(f"Hey {n}, how are you? {n}, play a song." for n in names) or None
         self._model = None
         try:
             import faster_whisper  # noqa: F401  see Engines
@@ -93,7 +96,7 @@ class LocalWhisper:
             beam_size=1,
             condition_on_previous_text=False,
             without_timestamps=True,
-            hotwords=self._hotwords,
+            initial_prompt=self._prompt,
         )
         # Given keyboard noise Whisper invents text, wake word included, but rates it over 0.5 here;
         # quiet and clipped real speech stays under 0.3.
@@ -150,7 +153,7 @@ class OpenAITranscriptions(_HTTPRecogniser):
     def __init__(self, settings: VoiceSettings):
         super().__init__(settings)
         self._form = {"model": settings.asr_model or "whisper-1", "response_format": "json"}
-        if settings.language:
+        if settings.language != "auto":
             self._form["language"] = settings.language
         self.name = f"{self._form['model']} at {self._url}"
 

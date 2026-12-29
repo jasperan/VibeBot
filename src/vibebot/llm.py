@@ -32,7 +32,11 @@ class ChatModel:
     async def stream(
         self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None
     ) -> AsyncIterator[str | ToolCall]:
-        """Yields text as it is generated, and tool calls once they are complete."""
+        """Yields text as it is generated, and tool calls once they are complete.
+
+        Earlier tool use goes into `messages` as {"role": "assistant", "tool_calls": [ToolCall, ...]} followed
+        by one {"role": "tool", "name": ..., "content": ...} per call.
+        """
         limit = max_tokens or self._settings.max_tokens
         parts = self._ollama if self._settings.backend == "ollama" else self._openai
         try:
@@ -57,10 +61,10 @@ class ChatModel:
     async def _ollama(self, messages, tools, limit) -> AsyncIterator[str | ToolCall]:
         request = {
             "model": self._settings.model,
-            "messages": messages,
+            "messages": [_for_ollama(m) for m in messages],
             "think": False,
             "keep_alive": "30m",
-            "options": {"num_predict": limit},
+            "options": {"num_predict": limit, "temperature": self._settings.temperature},
         }
         if tools:
             request["tools"] = tools
@@ -81,8 +85,9 @@ class ChatModel:
     async def _openai(self, messages, tools, limit) -> AsyncIterator[str | ToolCall]:
         request = {
             "model": self._settings.model,
-            "messages": messages,
+            "messages": _for_openai(messages),
             "max_tokens": limit,
+            "temperature": self._settings.temperature,
             "stream": True,
             **self._template_options,
         }
@@ -139,3 +144,30 @@ def _arguments(text: str) -> dict:
     except json.JSONDecodeError:
         return {}
     return arguments if isinstance(arguments, dict) else {}
+
+
+def _for_ollama(message: dict) -> dict:
+    if message["role"] == "tool":
+        return {"role": "tool", "tool_name": message["name"], "content": message["content"]}
+    if "tool_calls" in message:
+        calls = [{"function": {"name": c.name, "arguments": c.arguments}} for c in message["tool_calls"]]
+        return {**message, "tool_calls": calls}
+    return message
+
+
+def _for_openai(messages: list[dict]) -> list[dict]:
+    """Here every call needs an id, which its result refers to."""
+    out, pending, count = [], [], 0
+    for message in messages:
+        if message["role"] == "tool":
+            message = {"role": "tool", "tool_call_id": pending.pop(0), "content": message["content"]}
+        elif "tool_calls" in message:
+            calls = []
+            for call in message["tool_calls"]:
+                count += 1
+                pending.append(f"call_{count}")
+                function = {"name": call.name, "arguments": json.dumps(call.arguments)}
+                calls.append({"id": pending[-1], "type": "function", "function": function})
+            message = {**message, "tool_calls": calls}
+        out.append(message)
+    return out

@@ -10,8 +10,9 @@ import yaml
 PLACEHOLDER_TOKEN = "YOUR_DISCORD_BOT_TOKEN"
 
 DEFAULT_PERSONA = (
-    "You are VibeBot, a friendly voice assistant hanging out in a Discord voice channel. "
-    "Answer in one or two short, conversational sentences."
+    "You are VibeBot, one of the friends in a Discord voice channel. You chat, joke, tell stories, have "
+    "opinions and know a lot; you can also play music. Answer in one or two short sentences, or up to six when "
+    "someone wants a story or an explanation."
 )
 
 
@@ -28,10 +29,10 @@ class DiscordSettings:
 class VoiceSettings:
     # Speech recognition
     asr_backend: str = "local"  # local | openai | vibevoice
-    asr_model: str = ""  # empty: the backend's default
+    asr_model: str = ""  # empty: the backend's default; for local, base on cpu and small on cuda
     asr_url: str = ""
     asr_device: str = "cpu"  # local backend only: cpu | cuda
-    language: str = ""  # empty: detect per sentence
+    language: str = "en"  # or "auto", which takes Whisper twice as long
     # Speech synthesis
     tts_backend: str = "local"  # local | openai | vibevoice
     tts_model: str = ""
@@ -57,6 +58,7 @@ class LLMSettings:
     base_url: str = "http://localhost:11434"
     model: str = "qwen3.5:4b"
     max_tokens: int = 200
+    temperature: float = 0.5
     system_prompt: str = DEFAULT_PERSONA
     api_key: str = ""
 
@@ -65,6 +67,7 @@ class LLMSettings:
 class MusicSettings:
     max_queue_size: int = 50
     default_volume: float = 0.5
+    cookies_file: str = ""  # YouTube cookies, for servers that YouTube takes for a robot
     duck_to: float = 0.2  # music level while the bot is talking, relative to the set volume
 
 
@@ -91,6 +94,7 @@ RANGES = {
     "voice.context_window": (1, 200),
     "voice.tts_port": (1, 65535),
     "llm.max_tokens": (1, 100_000),
+    "llm.temperature": (0.0, 2.0),
     "music.max_queue_size": (1, 10_000),
     "music.default_volume": (0.0, 1.0),
     "music.duck_to": (0.0, 1.0),

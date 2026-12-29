@@ -20,9 +20,9 @@ from vibebot.errors import BackendError
 
 log = logging.getLogger(__name__)
 
-KOKORO_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+KOKORO_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
 KOKORO_FILES = {
-    "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+    "kokoro-v1.0.onnx": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
 # The first letter of a Kokoro voice name is its language.
@@ -52,7 +52,7 @@ def cache_dir() -> Path:
 
 
 def _download(name: str, sha256: str) -> Path:
-    path = cache_dir() / name
+    path = cache_dir() / f"{sha256[:8]}-{name}"  # so a new release is not mistaken for the old one
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,9 +93,14 @@ class LocalKokoro:
 
     def _load(self):
         if self._kokoro is None:
+            import onnxruntime
             from kokoro_onnx import Kokoro
 
-            kokoro = Kokoro(*(str(_download(name, sha)) for name, sha in KOKORO_FILES.items()))
+            model, voices = (str(_download(name, sha)) for name, sha in KOKORO_FILES.items())
+            options = onnxruntime.SessionOptions()
+            options.intra_op_num_threads = min(8, os.cpu_count() or 4)  # more only get in each other's way
+            session = onnxruntime.InferenceSession(model, options, providers=["CPUExecutionProvider"])
+            kokoro = Kokoro.from_session(session, voices)
             if self._voice not in kokoro.get_voices():
                 raise BackendError(
                     f"voice.tts_voice {self._voice!r} is unknown; use one of: {', '.join(kokoro.get_voices())}"

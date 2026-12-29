@@ -9,9 +9,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from vibebot.config import MusicSettings
 from vibebot.mixer import Mixer, Track
 
 log = logging.getLogger(__name__)
+_ytdlp_log = log.getChild("ytdlp")
+_ytdlp_log.setLevel(logging.CRITICAL)  # what matters comes back as an exception
 
 FFMPEG_RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 STREAM_URL_LIFETIME = 2 * 3600  # YouTube's direct links expire after about six hours
@@ -54,7 +57,7 @@ def search_query(query: str) -> str:
     return f"ytsearch1:{query}"
 
 
-def _extract(query: str) -> Song | None:
+def _extract(query: str, cookies_file: str) -> Song | None:
     import yt_dlp  # slow import, and only needed for music
 
     options = {
@@ -63,8 +66,10 @@ def _extract(query: str) -> Song | None:
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 15,
-        "logger": log.getChild("ytdlp"),
+        "logger": _ytdlp_log,
     }
+    if cookies_file:
+        options["cookiefile"] = cookies_file
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(query, download=False)
     if info and "entries" in info:
@@ -79,10 +84,10 @@ def _extract(query: str) -> Song | None:
     )
 
 
-async def find(query: str) -> Song:
+async def find(query: str, cookies_file: str = "") -> Song:
     query = search_query(query)
     try:
-        song = await asyncio.wait_for(asyncio.to_thread(_extract, query), SEARCH_TIMEOUT)
+        song = await asyncio.wait_for(asyncio.to_thread(_extract, query, cookies_file), SEARCH_TIMEOUT)
     except TimeoutError:
         raise MusicError("YouTube took too long to answer.") from None
     except Exception as e:
@@ -102,9 +107,15 @@ def _short(error: Exception) -> str:
 class Player:
     """The song queue of one server."""
 
-    def __init__(self, mixer: Mixer, max_queue: int, wake: Callable[[], None], notify: Callable[[str], None]):
+    def __init__(
+        self,
+        mixer: Mixer,
+        settings: MusicSettings,
+        wake: Callable[[], None],
+        notify: Callable[[str], None],
+    ):
         self._mixer = mixer
-        self._max_queue = max_queue
+        self._settings = settings
         self._wake = wake
         self._notify = notify
         self._loop = asyncio.get_running_loop()
@@ -125,13 +136,16 @@ class Player:
     def volume(self) -> int:
         return round(self._mixer.volume * 100)
 
+    async def find(self, query: str) -> Song:
+        return await find(query, self._settings.cookies_file)
+
     def add(self, song: Song) -> int:
         """Play now if nothing is playing (returns 0), otherwise queue it (returns its place)."""
         if self.current is None:
             self._start(song)
             return 0
-        if len(self.queue) >= self._max_queue:
-            raise MusicError(f"The queue is full ({self._max_queue} songs).")
+        if len(self.queue) >= self._settings.max_queue_size:
+            raise MusicError(f"The queue is full ({self._settings.max_queue_size} songs).")
         self.queue.append(song)
         return len(self.queue)
 
@@ -182,7 +196,7 @@ class Player:
     async def _open(self, song: Song) -> None:
         try:
             if time.monotonic() - song.found_at > STREAM_URL_LIFETIME and song.page_url:
-                song.stream_url = (await find(song.page_url)).stream_url
+                song.stream_url = (await self.find(song.page_url)).stream_url
                 song.found_at = time.monotonic()
             self._track = Track(song.stream_url, options=FFMPEG_RECONNECT)
         except Exception as e:

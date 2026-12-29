@@ -8,19 +8,21 @@ llm:
   base_url: http://localhost:11434  # openai servers: include /v1
   model: qwen3.5:4b
   max_tokens: 200
+  temperature: 0.5                  # higher is livelier, but mixes up requests for music more often
   # api_key: ""
   # system_prompt: "You are VibeBot, ..."
 
 voice:
   # Hearing. local runs Whisper inside the bot.
   asr_backend: local                # local | openai | vibevoice
-  asr_model: small                  # base is faster, large-v3-turbo with cuda is better
-  asr_device: cpu                   # cuda needs the NVIDIA CUDA 12 libraries
-  language: ""                      # empty: detect; a code such as en or es is faster and safer
+  asr_device: cpu                   # cuda is faster: uv sync --extra local --extra cuda
+  asr_model: ""                     # empty: base on cpu, small on cuda. Also: medium, large-v3-turbo
+  language: en                      # or es, fr, ...; auto detects it but takes twice as long
 
   # Speaking. local runs Kokoro inside the bot.
   tts_backend: local                # local | openai | vibevoice
-  tts_voice: af_heart               # https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+  tts_voice: af_heart               # the first letter is the language, a: American English
+                                    # https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
 
   # Taking turns
   reply_when: auto                  # auto: alone with you it answers everything, in a group when named
@@ -35,6 +37,7 @@ music:
   default_volume: 0.5
   duck_to: 0.2                      # music level while the bot is talking
   max_queue_size: 50
+  cookies_file: ""                  # if YouTube says "confirm you're not a bot"; see the README
 
 # Model servers the bot should start on the first /listen and stop when it leaves. See docs/backends.md.
 # services:
