@@ -404,7 +404,7 @@ async def stalling_song(call, monkeypatch):
     async def serve(request):
         response = web.StreamResponse(headers={"Content-Length": "40000000"})
         await response.prepare(request)
-        await response.write(to_wav(bytes(400_000), 48000))
+        await response.write(to_wav(bytes(600_000), 48000))
         await asyncio.sleep(60)
         return response
 
@@ -419,10 +419,12 @@ async def stalling_song(call, monkeypatch):
 
 
 async def test_a_song_that_stalls_gives_way_and_leaves_no_process_behind(call, stalling_song, monkeypatch):
-    monkeypatch.setattr("vibebot.mixer.STALL_FRAMES", 25)
     await call.ana.command("play", query="stuck")
     await until(lambda: session(call).mixer._track)
     process = session(call).mixer._track._source._process
+    # Some versions of FFmpeg look at a lot of input before the first sound
+    await until(lambda: session(call).player.position > 0, within=20)
+    monkeypatch.setattr("vibebot.mixer.STALL_FRAMES", 25)
     await until(lambda: call.messages, within=20)
     assert call.messages == ["**stuck** stopped halfway: YouTube sent no more audio."]
     assert session(call).player.current is None
