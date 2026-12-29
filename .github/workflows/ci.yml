@@ -4,16 +4,34 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: ffmpeg (a music test spawns it)
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus0
       - run: uv sync --frozen
-      - name: config template (tests/test_e2e_real.py reads config.yaml; the template makes those tests skip)
-        run: cp config.example.yaml config.yaml
-      - name: unit tests (no live Ollama/Discord here; YouTube search is network-dependent)
-        run: uv run pytest tests/ -q --deselect tests/test_e2e_real.py::test_youtube_search_real
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pytest -q
+
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/vibebot
+            ~/.cache/huggingface
+          key: speech-models-${{ hashFiles('src/vibebot/tts.py', 'src/vibebot/asr.py') }}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus0
+      - run: uv sync --frozen --extra local
+      - run: uv run --no-sync pytest -q -m models
