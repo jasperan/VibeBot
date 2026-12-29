@@ -40,6 +40,12 @@ class ScriptedEngines:
         self.heard: list[bytes] = []
         self.prompts: list[list[dict]] = []
         self.error: BackendError | None = None
+        self.recognition_takes = 0.0
+        self.thinking_takes = 0.0
+        self.recognising = 0
+
+    async def is_up(self):
+        return self.error is None
 
     async def warm_up(self):
         if self.error:
@@ -49,15 +55,23 @@ class ScriptedEngines:
         pass
 
     async def transcribe(self, pcm):
+        assert not self.recognising, "two sentences at once"
+        self.recognising += 1
         self.heard.append(pcm)
+        await asyncio.sleep(self.recognition_takes)
+        self.recognising -= 1
         return self.transcripts.pop(0)
 
     async def stream(self, messages, tools=None, max_tokens=None):
         self.prompts.append(messages)
         if self.error:
             raise self.error
-        for part in self.answers.pop(0):
+        answer = self.answers.pop(0)
+        await asyncio.sleep(self.thinking_takes)
+        for part in answer:
             await asyncio.sleep(0)
+            if isinstance(part, Exception):
+                raise part
             yield part
 
     async def complete(self, messages, max_tokens=None):

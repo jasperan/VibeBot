@@ -24,18 +24,42 @@ PERSONALITIES = {
 }
 
 
+RECAP_LINES = 200
+LANGUAGES = {
+    "en": "English", "es": "Spanish", "fr": "French", "hi": "Hindi", "it": "Italian", "ja": "Japanese",
+    "pt": "Portuguese", "zh": "Chinese", "de": "German",
+}  # fmt: skip
+
+
+def _speak_in(language: str) -> str:
+    if language == "auto":
+        return "Answer in the language you are spoken to."
+    return f"Always answer in {LANGUAGES.get(language, f'the language with the code {language}')}."
+
+
+@dataclass
+class Action:
+    """A tool the bot used. A slow one is still getting its result while the talk goes on."""
+
+    call: ToolCall
+    result: str = ""
+    ok: bool = True
+
+
 @dataclass
 class Line:
     speaker: str | None  # None: the bot itself
     text: str
-    actions: list[tuple[ToolCall, str]] = field(default_factory=list)  # tools it used, and what came of it
+    actions: list[Action] = field(default_factory=list)
 
 
 class History:
-    """The last few exchanges, including things people said to each other."""
+    """What was said, including things people said to each other. The model sees the last `exchanges` times
+    two lines; a recap covers more."""
 
-    def __init__(self, exchanges: int):
-        self._limit = exchanges * 2
+    def __init__(self, exchanges: int, language: str = "en"):
+        self._window = exchanges * 2
+        self._language = language
         self._lines: list[Line] = []
 
     def __len__(self) -> int:
@@ -51,19 +75,17 @@ class History:
         return line
 
     def _add(self, line: Line) -> None:
-        self._lines = [old for old in self._lines if old.text or old.speaker is None][-self._limit :]
-        self._lines.append(line)
+        self._lines = [*self._lines[1 - RECAP_LINES :], line]
 
     def messages(self, persona: str, situation: str = "") -> list[dict]:
         """For ChatModel. Tool use has to be in there: shown only the words "Playing Take Five.", models start
         to announce songs without playing them, or play one when asked for something else."""
-        system = "\n\n".join(filter(None, (persona, VOICE_RULES, situation)))
+        system = "\n\n".join(filter(None, (persona, VOICE_RULES, _speak_in(self._language), situation)))
         out = [{"role": "system", "content": system}]
-        for line in self._lines:
+        for line in self._lines[-self._window - 1 :]:
             if line.actions:
-                calls = [call for call, _ in line.actions]
-                out.append({"role": "assistant", "content": "", "tool_calls": calls})
-                out += [{"role": "tool", "name": c.name, "content": result} for c, result in line.actions]
+                out.append({"role": "assistant", "content": "", "tool_calls": [a.call for a in line.actions]})
+                out += [{"role": "tool", "name": a.call.name, "content": a.result} for a in line.actions]
             if not line.text:
                 continue
             if line.speaker is None:
@@ -74,28 +96,30 @@ class History:
                 out.append({"role": "user", "content": f"{line.speaker}: {line.text}"})
         return out
 
+    def recap_request(self) -> list[dict]:
+        request = "Summarise this voice chat in two or three sentences, naming who said what."
+        return [{"role": "user", "content": f"{request} {_speak_in(self._language)}\n\n{self.transcript()}"}]
+
     def transcript(self) -> str:
         return "\n".join(f"{line.speaker or 'VibeBot'}: {line.text}" for line in self._lines if line.text)
 
-    def clear(self) -> None:
-        self._lines.clear()
-
 
 def mentions(text: str, names: list[str]) -> bool:
-    """True if one of the names is in the text, give or take how the recogniser spelled it."""
+    """True if one of the names is in the text, allowing for how the recogniser may have written it."""
     words = re.findall(r"\w+", text.lower())
     for name in names:
-        parts = re.findall(r"\w+", name.lower())
-        target = "".join(parts)
+        target = "".join(re.findall(r"\w+", name.lower()))
         if not target:
             continue
-        cutoff = 0.8 if len(target) >= 5 else 1.0
-        for size in {1, 2, len(parts)}:
+        for size in range(1, 4):
             for i in range(len(words) - size + 1):
-                candidate = "".join(words[i : i + size])
-                glued = len(target) >= 5 and candidate.startswith(target)  # "VibeBotStop."
-                if glued or SequenceMatcher(None, candidate, target).ratio() >= cutoff:
+                if "".join(words[i : i + size]) == target:  # also "vibe bot"
                     return True
+        # Only within a word: over two of them, "the vibe but" is as close to VibeBot as "vibe bott".
+        if len(target) >= 5 and any(
+            word.startswith(target) or SequenceMatcher(None, word, target).ratio() >= 0.8 for word in words
+        ):
+            return True
     return False
 
 

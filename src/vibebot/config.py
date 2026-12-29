@@ -72,14 +72,23 @@ class MusicSettings:
 
 
 @dataclass
+class ServiceSettings:
+    command: str = ""
+    cwd: str = ""  # empty: where the bot was started
+    health_url: str = ""
+    startup_timeout: int = 120
+
+
+@dataclass
 class Settings:
     discord: DiscordSettings = field(default_factory=DiscordSettings)
     voice: VoiceSettings = field(default_factory=VoiceSettings)
     llm: LLMSettings = field(default_factory=LLMSettings)
     music: MusicSettings = field(default_factory=MusicSettings)
-    services: dict[str, dict] = field(default_factory=dict)
+    services: dict[str, ServiceSettings] = field(default_factory=dict)
 
 
+TYPE_NAMES = {str: "text", int: "a whole number", float: "a number", dict: "a section"}
 CHOICES = {
     "voice.asr_backend": ("local", "openai", "vibevoice"),
     "voice.tts_backend": ("local", "openai", "vibevoice"),
@@ -107,6 +116,8 @@ def load(path: str | Path = "config.yaml") -> Settings:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ConfigError(f"{path} not found. Create it with: cp config.example.yaml {path}") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read {path}: {e}") from None
     except yaml.YAMLError as e:
         raise ConfigError(f"{path} is not valid YAML: {e}") from None
     settings = parse(raw)
@@ -134,7 +145,7 @@ def parse(raw: dict | None) -> Settings:
     if settings.voice.asr_backend == "vibevoice" and not settings.voice.asr_url:
         settings.voice.asr_url = "http://localhost:8000/v1"
     for name, service in settings.services.items():
-        if not isinstance(service, dict) or not service.get("command"):
+        if not service.command:
             raise ConfigError(f"services.{name} needs a command")
     return settings
 
@@ -180,6 +191,9 @@ def _section(cls, raw, where: str):
         kind = known[key].type
         if is_dataclass(kind):
             values[key] = _section(kind, value, name)
+        elif kind == dict[str, ServiceSettings]:
+            services = _typed(dict, value or {}, name)
+            values[key] = {k: _section(ServiceSettings, v, f"{name}.{k}") for k, v in services.items()}
         elif value is not None:
             values[key] = _typed(kind, value, name)
     return cls(**values)
@@ -194,9 +208,8 @@ def _typed(kind, value, name: str):
         if isinstance(value, list) and all(isinstance(v, str) for v in value):
             return value
         raise ConfigError(f"{name} must be a list of words")
-    expected = dict if kind == dict[str, dict] else kind
-    if not isinstance(value, expected) or (isinstance(value, bool) and expected is not bool):
-        raise ConfigError(f"{name} is {value!r}; expected {getattr(expected, '__name__', expected)}")
+    if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
+        raise ConfigError(f"{name} is {value!r}; expected {TYPE_NAMES[kind]}")
     return value
 
 

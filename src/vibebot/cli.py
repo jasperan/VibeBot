@@ -5,8 +5,10 @@ import asyncio
 import ctypes.util
 import importlib.util
 import logging
+import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import wave
@@ -21,13 +23,24 @@ from vibebot import __version__, config
 from vibebot.config import ConfigError, Settings
 from vibebot.conversation import History, SentenceSplitter
 from vibebot.errors import BackendError
+from vibebot.services import Services
 from vibebot.turns import RATE
 
-CHECK_SENTENCE = "The quick brown fox jumps over the lazy dog."
+# Said by the voice and then given to the recogniser
+CHECK_SENTENCES = {
+    "en": "The quick brown fox jumps over the lazy dog.",
+    "es": "Mañana vamos a comer paella en la playa.",
+    "fr": "Demain nous allons manger une glace à la plage.",
+    "it": "Domani andiamo a mangiare un gelato in spiaggia.",
+    "pt": "Amanhã vamos comer um sorvete na praia.",
+}
+NO_MUSIC = "You cannot play music in this conversation; say so if somebody asks for it."
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="vibebot", description=__doc__.replace("`", ""))
+    parser = argparse.ArgumentParser(
+        prog="vibebot", description="A Discord bot you can talk to in a voice channel."
+    )
     parser.add_argument("--version", action="version", version=f"vibebot {__version__}")
     parser.add_argument("-c", "--config", default="config.yaml", help="settings file (default: %(default)s)")
     parser.add_argument(
@@ -37,7 +50,7 @@ def main() -> None:
     commands.add_parser("run", help="start the bot (the default)")
     commands.add_parser("check", help="test the token, the models and everything else the bot needs")
     talk = commands.add_parser("talk", help="ask one question without Discord and save the spoken answer")
-    talk.add_argument("question", help="a .wav file, or the question as text")
+    talk.add_argument("question", help="the question as text, or an audio file")
     talk.add_argument("-o", "--output", default="answer.wav", help="where to save it (default: %(default)s)")
     args = parser.parse_args()
 
@@ -63,6 +76,9 @@ def main() -> None:
         sys.exit(f"vibebot: {e}")
     except KeyboardInterrupt:
         sys.exit(130)
+    except BrokenPipeError:  # vibebot check | head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
 
 
 async def run(settings: Settings) -> None:
@@ -96,32 +112,39 @@ def _missing_library() -> str | None:
 # -- talk ------------------------------------------------------------------------------------------
 
 
-def _read_wav(path: Path) -> bytes:
-    """Any 16-bit WAV as 16 kHz mono PCM."""
+AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".ogg", ".opus", ".flac", ".webm"}
+
+
+def read_audio(path: Path) -> bytes:
+    """Any audio file as 16 kHz mono PCM."""
+    if not path.is_file():
+        raise ConfigError(f"{path} not found")
+    command = ["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-"]
     try:
-        with wave.open(str(path)) as wav:
-            if wav.getsampwidth() != 2:
-                raise ConfigError(
-                    f"{path} is not a 16-bit WAV; convert it: ffmpeg -i {path} -sample_fmt s16 out.wav"
-                )
-            samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
-            mono = samples.reshape(-1, wav.getnchannels()).mean(axis=1).astype(np.int16)
-            return soxr.resample(mono, wav.getframerate(), RATE).tobytes()
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
     except FileNotFoundError:
-        raise ConfigError(f"{path} not found") from None
-    except (wave.Error, EOFError) as e:
-        raise ConfigError(
-            f"{path} is not a WAV file ({e}); convert it: ffmpeg -i {path} question.wav"
-        ) from None
+        raise ConfigError("ffmpeg is missing (apt install ffmpeg / brew install ffmpeg)") from None
+    if result.returncode or not result.stdout:
+        raise ConfigError(f"{path} is not audio that FFmpeg can read")
+    return result.stdout
+
+
+def _require_writable(path: Path) -> None:
+    """Checked first, so that an answer is not made and then lost."""
+    if path.is_dir() or not os.access(path.parent, os.W_OK):
+        raise ConfigError(f"cannot write {path}")
 
 
 async def talk_once(settings: Settings, question: str, output: Path) -> None:
     from vibebot.session import Engines
 
-    recording = _read_wav(Path(question)) if question.lower().endswith(".wav") else None
-    engines = Engines(settings)
+    is_file = Path(question).suffix.lower() in AUDIO_SUFFIXES
+    recording = read_audio(Path(question)) if is_file else None
+    _require_writable(output)
+    engines, services = Engines(settings), Services(settings.services)
     try:
         print("Loading the models ...", file=sys.stderr)
+        await services.start()
         await asyncio.gather(engines.llm.warm_up(), engines.tts.warm_up())
         if recording is not None:
             await engines.asr.warm_up()
@@ -132,7 +155,7 @@ async def talk_once(settings: Settings, question: str, output: Path) -> None:
                 return
         else:
             print(f"You:     {question}")
-        history = History(settings.voice.context_window)
+        history = History(settings.voice.context_window, settings.voice.language)
         history.heard("You", question)
         splitter, audio, first = SentenceSplitter(), bytearray(), None
         started = time.monotonic()
@@ -145,7 +168,7 @@ async def talk_once(settings: Settings, question: str, output: Path) -> None:
                     audio.extend(chunk)
                 print(f"VibeBot: {sentence}")
 
-        async for part in engines.llm.stream(history.messages(settings.llm.system_prompt)):
+        async for part in engines.llm.stream(history.messages(settings.llm.system_prompt, NO_MUSIC)):
             if isinstance(part, str):
                 await say(splitter.feed(part))
         await say(splitter.finish())
@@ -162,6 +185,7 @@ async def talk_once(settings: Settings, question: str, output: Path) -> None:
         )
     finally:
         await engines.close()
+        await services.stop()
 
 
 # -- check -----------------------------------------------------------------------------------------
@@ -197,12 +221,22 @@ async def check(settings: Settings) -> int:
         "deno found" if deno else "missing, YouTube will not work; run: uv sync",
     )
 
-    engines = Engines(settings)
+    services = Services(settings.services)
     try:
-        await _check_models(engines, report)
-    finally:
+        engines = Engines(settings)
+        if settings.services:
+            try:
+                await services.start()
+                report(True, "services", ", ".join(settings.services))
+            except BackendError as e:
+                report(False, "services", str(e))
+        await _check_models(engines, settings.voice.language, report)
         await engines.close()
-    print("\nReady: start it with  vibebot" if not failures else f"\n{failures} to fix.")
+    except BackendError as e:
+        report(False, "speech", str(e))
+    finally:
+        await services.stop()
+    print("\nReady: start it with  uv run vibebot" if not failures else f"\n{failures} to fix.")
     return 1 if failures else 0
 
 
@@ -217,7 +251,7 @@ async def _token_owner(token: str) -> str:
     return f"works, the bot is {response.json()['username']}"
 
 
-async def _check_models(engines, report) -> None:
+async def _check_models(engines, language: str, report) -> None:
     async def timed(what: str, engine, work) -> object:
         """Load the model first, so the time shown is what a conversation would see."""
         try:
@@ -230,13 +264,16 @@ async def _check_models(engines, report) -> None:
         report(True, what, f"{engine.name}, {time.monotonic() - started:.1f} s")
         return result
 
+    language = "en" if language == "auto" else language
+    sentence = CHECK_SENTENCES.get(language, CHECK_SENTENCES["en"])
+
     async def speak() -> bytes:
-        return b"".join([chunk async for chunk in engines.tts.synthesise(CHECK_SENTENCE)])
+        return b"".join([chunk async for chunk in engines.tts.synthesise(sentence)])
 
     await timed(
         "language model",
         engines.llm,
-        lambda: engines.llm.complete([{"role": "user", "content": "Say hi."}], 10),
+        lambda: engines.llm.complete([{"role": "user", "content": "Say hi."}], max_tokens=10),
     )
     speech = await timed("speech synthesis", engines.tts, speak)
     if not speech:  # nothing to recognise; still find out whether the recogniser loads
@@ -245,6 +282,6 @@ async def _check_models(engines, report) -> None:
     samples = np.frombuffer(speech[: len(speech) // 2 * 2], dtype=np.int16)
     pcm = soxr.resample(samples, engines.tts.rate, RATE).tobytes()
     text = await timed("speech recognition", engines.asr, lambda: engines.asr.transcribe(pcm))
-    if text is not None:
-        same = SequenceMatcher(None, text.lower(), CHECK_SENTENCE.lower()).ratio() > 0.8
-        report(same, "round trip", f"said “{CHECK_SENTENCE}”, heard “{text}”")
+    if text is not None and language in CHECK_SENTENCES:
+        same = SequenceMatcher(None, text.lower(), sentence.lower()).ratio() > 0.8
+        report(same, "round trip", f"heard itself say “{text}”")

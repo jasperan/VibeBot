@@ -19,3 +19,19 @@ jobs:
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest -q
+
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/vibebot
+            ~/.cache/huggingface
+          key: speech-models-${{ hashFiles('src/vibebot/tts.py', 'src/vibebot/asr.py') }}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus0
+      - run: uv sync --frozen --extra local
+      - run: uv run --no-sync pytest -q -m models

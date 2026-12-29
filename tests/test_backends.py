@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 
 from vibebot import asr, tts
-from vibebot.config import LLMSettings, VoiceSettings
+from vibebot.config import LLMSettings, ServiceSettings, VoiceSettings
 from vibebot.errors import BackendError
 from vibebot.llm import ChatModel, ToolCall
 from vibebot.services import Services
@@ -59,7 +59,7 @@ async def test_ollama_streams_text_and_tool_calls(serve):
         "Put", "ting it on.", ToolCall("play_music", {"query": "x"}),
     ]  # fmt: skip
     assert requests[0]["think"] is False
-    assert requests[0]["options"] == {"num_predict": 200, "temperature": 0.5}
+    assert requests[0]["options"] == {"num_predict": 200, "temperature": 0.5, "num_ctx": 8192}
 
 
 async def test_openai_streams_tool_calls_in_pieces_and_drops_options_a_server_rejects(serve):
@@ -212,11 +212,10 @@ def cache(monkeypatch, tmp_path):
 async def test_a_service_and_its_children_are_started_and_stopped(cache, tmp_path, unused_tcp_port):
     # The shell starts a second process, like vLLM's launcher does
     child = tmp_path / "child.pid"
-    service = {
-        "command": f"sleep 300 & echo $! > {child}; {sys.executable} -m http.server {unused_tcp_port} --bind 127.0.0.1",
-        "health_url": f"http://127.0.0.1:{unused_tcp_port}/",
-        "startup_timeout": 30,
-    }
+    service = ServiceSettings(
+        command=f"sleep 300 & echo $! > {child}; {sys.executable} -m http.server {unused_tcp_port} --bind 127.0.0.1",
+        health_url=f"http://127.0.0.1:{unused_tcp_port}/",
+    )
     services = Services({"llm": service})
     await services.start()
     process = services.process("llm")
@@ -236,7 +235,7 @@ async def test_a_service_and_its_children_are_started_and_stopped(cache, tmp_pat
 
 async def test_a_service_that_dies_is_reported_at_once_with_its_log(cache, unused_tcp_port):
     url = f"http://127.0.0.1:{unused_tcp_port}/"
-    services = Services({"asr": {"command": "echo no GPU here; exit 3", "health_url": url}})
+    services = Services({"asr": ServiceSettings("echo no GPU here; exit 3", health_url=url)})
     async with asyncio.timeout(10):
         with pytest.raises(BackendError, match="asr stopped with exit code 3; see .*asr.log"):
             await services.start()

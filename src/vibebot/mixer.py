@@ -19,6 +19,7 @@ RATE = discord.opus.Encoder.SAMPLING_RATE
 FRAME_BYTES = discord.opus.Encoder.FRAME_SIZE  # 20 ms, 48 kHz, stereo, int16
 FRAME_SECONDS = discord.opus.Encoder.FRAME_LENGTH / 1000
 SILENT_FRAME = bytes(FRAME_BYTES)
+STALL_FRAMES = 20 * 50  # give up on a song after 20 seconds without audio
 RAMP_FRAMES = 12  # a level change is spread over about a quarter of a second
 
 
@@ -29,6 +30,8 @@ class Track:
         self._frames: queue.Queue[bytes | None] = queue.Queue(maxsize=250)
         self._closed = threading.Event()
         self.frames_played = 0
+        self.stalled = False
+        self._starved = 0  # frames in a row that did not come in time
         self._ended = False
         self._source = discord.FFmpegPCMAudio(
             url, before_options=options or None, options="-vn -loglevel error"
@@ -59,10 +62,13 @@ class Track:
         try:
             frame = self._frames.get_nowait()
         except queue.Empty:
-            return SILENT_FRAME
+            self._starved += 1
+            self.stalled = self._ended = self._starved >= STALL_FRAMES
+            return None if self._ended else SILENT_FRAME
         if frame is None:
             self._ended = True
             return None
+        self._starved = 0
         self.frames_played += 1
         return frame
 
@@ -72,6 +78,7 @@ class Track:
 
     def close(self) -> None:
         self._closed.set()
+        self._source.cleanup()  # ends FFmpeg, and with it a read that is waiting for data
 
 
 class Mixer(discord.AudioSource):
@@ -88,9 +95,9 @@ class Mixer(discord.AudioSource):
         self._gain = volume
         self.volume = volume
         self.paused = False
-        self.hold = (
-            False  # a reply is in progress: keep the player alive and the music down between sentences
-        )
+        self.speech_paused = False
+        # A reply is in progress: keep the player alive and the music down between sentences
+        self.hold = False
 
     # -- speech ------------------------------------------------------------------------------------
 
@@ -141,7 +148,6 @@ class Mixer(discord.AudioSource):
         """Replace the current track; None stops the music."""
         with self._lock:
             old, self._track = self._track, track
-            self.paused = False
         if old is not None:
             old.close()
 
@@ -155,7 +161,7 @@ class Mixer(discord.AudioSource):
         ended = None
         with self._lock:
             speech = None
-            if self.speaking:
+            if self.speaking and not self.speech_paused:
                 speech = bytes(self._speech[:FRAME_BYTES])
                 del self._speech[:FRAME_BYTES]
                 self._speech_played += FRAME_BYTES
@@ -167,6 +173,7 @@ class Mixer(discord.AudioSource):
             if music is not None:
                 music = self._levelled(music, ducked=speech is not None or self.hold)
         if ended is not None:
+            ended.close()
             self._on_track_end(ended)
 
         if music is None:
@@ -203,3 +210,11 @@ class SpeechResampler:
         self._odd = pcm[cut:]
         mono = self._stream.resample_chunk(np.frombuffer(pcm[:cut], dtype=np.int16), last=last)
         return np.repeat(mono, 2).tobytes()
+
+
+def error_tone() -> bytes:
+    """Two falling notes: something went wrong. Understood in any language, also when the voice is what failed."""
+    seconds = np.arange(int(0.18 * RATE)) / RATE
+    fade = np.minimum(1, np.minimum(seconds, seconds[::-1]) / 0.02)
+    notes = [np.sin(2 * np.pi * pitch * seconds) * fade for pitch in (392, 294)]
+    return np.repeat((np.concatenate(notes) * 5000).astype(np.int16), 2).tobytes()

@@ -73,6 +73,7 @@ class Member:
         self.server, self.id, self.name, self.bot = server, user_id, name, bot
         self.channel_id: int | None = None
         self.ssrc = user_id + 50_000
+        self.padding = b""  # some clients pad their packets
         self.dave: davey.DaveSession | None = None
         self._sequence = 0
         self._timestamp = 0
@@ -118,14 +119,16 @@ class Member:
             await asyncio.sleep(max(0, start + i * 0.02 - time.monotonic()))
             if encrypt and self.dave:
                 opus = self.dave.encrypt_opus(opus)
-            self.server.send_rtp(self._rtp_header(), opus)
+            self.server.send_rtp(self._rtp_header(), opus + self.padding)
 
     def _rtp_header(self) -> bytes:
         self._sequence = (self._sequence + 1) & 0xFFFF
         self._timestamp += discord.opus.Encoder.SAMPLES_PER_FRAME
         # The extension bit and header that real clients send for the audio level
         return (
-            struct.pack(">BBHII", 0x90, 0x78, self._sequence, self._timestamp, self.ssrc)
+            struct.pack(
+                ">BBHII", 0xB0 if self.padding else 0x90, 0x78, self._sequence, self._timestamp, self.ssrc
+            )
             + b"\xbe\xde\x00\x01"
         )
 
@@ -157,6 +160,7 @@ class FakeDiscord:
         self._group: davey.DaveSession | None = None  # the member who commits changes for the group
         self._transition = 0
         self.dave_failures = 0
+        self.permissions = 2**50 - 1
         self.recording = bytearray()  # the bot's audio as heard in the channel, 48 kHz stereo
         self.recording_started = 0.0
         self._decoder = discord.opus.Decoder()
@@ -291,7 +295,7 @@ class FakeDiscord:
             return {"id": str(channel_id), "name": name, "type": kind, "position": 0, "parent_id": None,
                     "permission_overwrites": [], "nsfw": False, "bitrate": 64000, "user_limit": 0}  # fmt: skip
 
-        everyone = {"id": str(GUILD_ID), "name": "@everyone", "permissions": str(2**50 - 1), "position": 0,
+        everyone = {"id": str(GUILD_ID), "name": "@everyone", "permissions": str(self.permissions), "position": 0,
                     "color": 0, "colors": {"primary_color": 0}, "hoist": False, "managed": False,
                     "mentionable": False, "flags": 0}  # fmt: skip
         return {"id": str(GUILD_ID), "name": "Test server", "owner_id": "1", "member_count": 2,
@@ -374,6 +378,8 @@ class FakeDiscord:
         self._last_proposals = self._sender.add(key_package, epoch)
         commit = self._group.process_proposals(davey.ProposalsOperationType.append, self._last_proposals)
         for member in self.members.values():
+            if member.dave and member.dave.ready and member.dave is not self._group:
+                member.dave.process_proposals(davey.ProposalsOperationType.append, self._last_proposals)
             if member.dave and (member.dave is self._group or member.dave.ready):
                 member.dave.process_commit(commit.commit)
         return commit

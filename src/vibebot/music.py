@@ -16,14 +16,16 @@ log = logging.getLogger(__name__)
 _ytdlp_log = log.getChild("ytdlp")
 _ytdlp_log.setLevel(logging.CRITICAL)  # what matters comes back as an exception
 
-FFMPEG_RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+# Reconnect when the connection drops, and treat ten seconds without data (in microseconds) as dropped.
+FFMPEG_NETWORK = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -rw_timeout 10000000"
 STREAM_URL_LIFETIME = 2 * 3600  # YouTube's direct links expire after about six hours
 SEARCH_TIMEOUT = 45
 
 ALLOWED_HOSTS = frozenset(
     {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 )
-_URL = re.compile(r"^\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
+_URL = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
+_BARE_LINK = re.compile(rf"^(?:{'|'.join(map(re.escape, ALLOWED_HOSTS))})/", re.IGNORECASE)
 
 
 class MusicError(Exception):
@@ -49,6 +51,8 @@ def search_query(query: str) -> str:
     query = query.strip()
     if not query:
         raise MusicError("Tell me what to play.")
+    if _BARE_LINK.match(query):
+        query = f"https://{query}"
     if _URL.match(query):
         parts = urlsplit(query)
         if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in ALLOWED_HOSTS:
@@ -62,6 +66,7 @@ def _extract(query: str, cookies_file: str) -> Song | None:
 
     options = {
         "format": "bestaudio/best",
+        "allowed_extractors": ["youtube.*"],
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
@@ -123,6 +128,7 @@ class Player:
         self._starting: asyncio.Task | None = None
         self.queue: deque[Song] = deque()
         self.current: Song | None = None
+        self._closed = False
 
     @property
     def paused(self) -> bool:
@@ -141,6 +147,8 @@ class Player:
 
     def add(self, song: Song) -> int:
         """Play now if nothing is playing (returns 0), otherwise queue it (returns its place)."""
+        if self._closed:
+            raise MusicError("I have left the voice channel.")
         if self.current is None:
             self._start(song)
             return 0
@@ -161,6 +169,10 @@ class Player:
         self.queue.clear()
         self._next()
         return was_playing
+
+    def close(self) -> None:
+        self._closed = True
+        self.stop()
 
     def pause(self) -> bool:
         if self.current is None or self._mixer.paused:
@@ -191,6 +203,7 @@ class Player:
 
     def _start(self, song: Song) -> None:
         self.current = song
+        self._mixer.paused = False
         self._starting = asyncio.create_task(self._open(song))
 
     async def _open(self, song: Song) -> None:
@@ -198,7 +211,7 @@ class Player:
             if time.monotonic() - song.found_at > STREAM_URL_LIFETIME and song.page_url:
                 song.stream_url = (await self.find(song.page_url)).stream_url
                 song.found_at = time.monotonic()
-            self._track = Track(song.stream_url, options=FFMPEG_RECONNECT)
+            self._track = Track(song.stream_url, options=FFMPEG_NETWORK)
         except Exception as e:
             log.warning("Could not start %s: %s", song.title, e)
             self._notify(f"Couldn't play **{song.title}**: {e}")
@@ -218,4 +231,6 @@ class Player:
             return  # skipped in the meantime
         if track.frames_played == 0 and self.current:
             self._notify(f"Couldn't play **{self.current.title}**: YouTube sent no audio.")
+        elif self.current and track.seconds_played < self.current.duration - 15:
+            self._notify(f"**{self.current.title}** stopped halfway: YouTube sent no more audio.")
         self._next()

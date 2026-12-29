@@ -1,13 +1,20 @@
 """Streaming chat with tool calls, for Ollama and for OpenAI-compatible servers."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 import httpx
 
 from vibebot.config import LLMSettings
-from vibebot.errors import BackendError
+from vibebot.errors import BackendError, responds
+
+LOAD_TIMEOUT = 300  # reading a model from disk into the GPU
+FIRST_TIMEOUT = 45  # seconds to the first word
+NEXT_TIMEOUT = 15  # and between words
+CONTEXT_TOKENS = 8192  # Ollama would otherwise cut long conversations at 4096
 
 
 @dataclass
@@ -23,14 +30,17 @@ class ChatModel:
         if settings.backend == "ollama":
             self._url = self._url.removesuffix("/v1")
         headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
-        # Loading a model into the GPU can take a minute; an unreachable server should not.
-        self._http = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5), headers=headers)
+        self._http = httpx.AsyncClient(timeout=httpx.Timeout(LOAD_TIMEOUT, connect=5), headers=headers)
         # vLLM switches Qwen's thinking off with this; some other servers reject unknown fields.
         self._template_options = {"chat_template_kwargs": {"enable_thinking": False}}
         self.name = f"{settings.model} at {self._url}"
 
     async def stream(
-        self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        max_tokens: int | None = None,
+        patience: float = FIRST_TIMEOUT,
     ) -> AsyncIterator[str | ToolCall]:
         """Yields text as it is generated, and tool calls once they are complete.
 
@@ -40,8 +50,16 @@ class ChatModel:
         limit = max_tokens or self._settings.max_tokens
         parts = self._ollama if self._settings.backend == "ollama" else self._openai
         try:
-            async for part in parts(messages, tools, limit):
-                yield part
+            async with aclosing(parts(messages, tools, limit)) as stream:
+                while True:
+                    async with asyncio.timeout(patience):
+                        part = await anext(stream, None)
+                    if part is None:
+                        return
+                    yield part
+                    patience = NEXT_TIMEOUT
+        except TimeoutError:
+            raise BackendError(f"the language model at {self._url} has stopped answering") from None
         except httpx.HTTPError as e:
             raise BackendError(
                 f"the language model is not answering at {self._url} ({type(e).__name__})"
@@ -49,11 +67,15 @@ class ChatModel:
         except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError) as e:
             raise BackendError(f"unexpected reply from the language model at {self._url}: {e!r}") from e
 
-    async def complete(self, messages: list[dict], max_tokens: int | None = None) -> str:
-        return "".join([p async for p in self.stream(messages, max_tokens=max_tokens) if isinstance(p, str)])
+    async def complete(self, messages: list[dict], **options) -> str:
+        return "".join([part async for part in self.stream(messages, **options) if isinstance(part, str)])
 
     async def warm_up(self) -> None:
-        await self.complete([{"role": "user", "content": "Hi"}], max_tokens=1)
+        await self.complete([{"role": "user", "content": "Hi"}], max_tokens=1, patience=LOAD_TIMEOUT)
+
+    async def is_up(self) -> bool:
+        path = "/api/version" if self._settings.backend == "ollama" else "/models"
+        return await responds(self._http, self._url + path)
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -64,7 +86,11 @@ class ChatModel:
             "messages": [_for_ollama(m) for m in messages],
             "think": False,
             "keep_alive": "30m",
-            "options": {"num_predict": limit, "temperature": self._settings.temperature},
+            "options": {
+                "num_predict": limit,
+                "temperature": self._settings.temperature,
+                "num_ctx": CONTEXT_TOKENS,
+            },
         }
         if tools:
             request["tools"] = tools

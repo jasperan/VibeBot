@@ -3,6 +3,7 @@
 import asyncio
 import time
 
+import discord
 import numpy as np
 import pytest
 from aiohttp import web
@@ -10,6 +11,7 @@ from conftest import level, steady_level, until
 from fake_discord import GUILD_ID, OTHER_VOICE_CHANNEL_ID, VOICE_CHANNEL_ID
 
 from vibebot.asr import to_wav
+from vibebot.config import ServiceSettings
 from vibebot.errors import BackendError
 from vibebot.llm import ToolCall
 from vibebot.music import MusicError, Song
@@ -64,9 +66,13 @@ async def test_people_who_join_later_are_heard_and_hear_the_bot(call, speech):
     call.client.settings.voice.reply_when = "always"
     await call.ana.command("listen")
     await ask(call, call.ana, speech, "One", "First answer.")
-    ben = call.add_member("Ben")
+    ben, cat = call.add_member("Ben"), call.add_member("Cat")
+    ben.padding = b"\0\0\0\4"
     await ben.join()
+    await cat.join()
     await asyncio.sleep(0.3)
+    assert [m.split(",")[0] for m in call.messages] == [f"<@{ben.id}>", f"<@{cat.id}>"]
+    assert "listening in this call" in call.messages[0]
 
     heard = await ask(call, ben, speech, "Two", "Second answer.")
     assert level(heard, VOICE) > 0.005
@@ -86,7 +92,7 @@ async def test_talking_over_the_bot_stops_it_and_it_remembers_what_it_got_to_say
 
     interrupted = time.monotonic()
     await call.ana.speak(speech)
-    assert not session(call).mixer.speaking
+    assert session(call).mixer.speech_paused
     during = call.heard_since(interrupted)
     loud = np.nonzero(np.abs(during) > 1000)[0]
     assert loud.max() / 48000 < 0.8, "the bot kept talking"
@@ -301,3 +307,207 @@ async def test_search_errors_reach_the_person_who_asked(call, monkeypatch):
 
     monkeypatch.setattr("vibebot.music.search_query", refuse)
     assert await call.ana.command("play", query="?") == ["I couldn't find that song."]
+
+
+async def test_a_cough_only_pauses_the_answer(call, speech):
+    await call.ana.command("listen")
+    call.engines.transcripts += ["Tell me a story", ""]
+    call.engines.answers.append(["word " * 30 + "end."])
+    await call.ana.speak(speech)
+    await until(lambda: session(call).mixer.speech_played > 192_000 * 0.5)
+    await call.ana.speak(speech)
+    assert session(call).mixer.speech_paused
+    await until(lambda: session(call)._reply.done(), within=8)
+    assert session(call).history.transcript().endswith("end.")
+    assert len(call.engines.prompts) == 1
+
+
+async def test_it_does_not_start_talking_while_somebody_goes_on(call, speech):
+    await call.ana.command("listen")
+    call.engines.transcripts += ["What is", "the capital of France?"]
+    call.engines.answers += [["Never said."], ["Paris."]]
+    call.engines.thinking_takes = 0.5
+    await call.ana.speak(speech)
+    await until(lambda: call.engines.prompts)
+    again = time.monotonic()
+    await call.ana.speak(speech)
+    assert np.abs(call.heard_since(again)).max(initial=0) < 100
+    await until(lambda: "Paris." in session(call).history.transcript())
+    assert "Never" not in session(call).history.transcript()
+
+
+async def test_whoever_it_talks_with_is_recognised_before_the_others(call, speech):
+    others = [call.add_member(name) for name in ("Ben", "Cat", "Dan")]
+    for member in others:
+        await member.join()
+    await call.ana.command("listen")
+    await ask(call, call.ana, speech, "VibeBot, hello.", "Hello.")
+    call.engines.recognition_takes = 0.3
+    call.engines.transcripts += ["one", "two", "three", "four"]
+    call.engines.answers += [["Yes."]]
+    await asyncio.gather(*(m.speak(speech) for m in (*others, call.ana)))
+    await until(lambda: len(call.engines.heard) == 5 and not call.engines.recognising)
+    speakers = [line.split(":")[0] for line in session(call).history.transcript().splitlines()[2:]]
+    assert "Ana" in speakers[:2]  # at most one sentence was already being recognised
+
+
+async def test_a_model_that_dies_in_the_middle_finishes_its_sentence_and_can_be_heard_failing(call, speech):
+    await call.ana.command("listen")
+    heard = await ask(call, call.ana, speech, "Hello?", "One two three four. ", BackendError("gone"))
+    assert session(call).history.transcript().endswith("VibeBot: One two three four. (interrupted)")
+    assert level(heard, VOICE) * len(heard) / 48000 == pytest.approx(0.4 * 8000 / 32768, rel=0.15)
+    assert call.messages == ["I can't answer: gone"]
+    heard = await ask(call, call.ana, speech, "Hello?", BackendError("gone"))
+    assert level(heard, 392) * len(heard) / 48000 > 0.01, "a second failure was silent"
+    heard = await ask(call, call.ana, speech, "Hello?", "🎉")
+    assert level(heard, 392) * len(heard) / 48000 > 0.01, "an answer without words was silent"
+
+
+async def test_talking_during_a_song_lookup_does_not_cancel_it(call, speech, song, monkeypatch):
+    from vibebot import music
+
+    extract = music._extract
+
+    def slow(*args):
+        time.sleep(2.5)
+        return extract(*args)
+
+    monkeypatch.setattr("vibebot.music._extract", slow)
+    monkeypatch.setattr("vibebot.tools.LOOKUP_PATIENCE", 0.2)
+    await call.ana.command("listen")
+    heard = await ask(call, call.ana, speech, "Play jazz", ToolCall("play_music", {"query": "jazz"}))
+    assert level(heard, VOICE) > 0.001  # "Looking for it."
+    await ask(call, call.ana, speech, "Thanks", "You're welcome.")
+    await until(lambda: session(call).player.current)
+    assert session(call).player.current.title == "jazz"
+    actions = session(call).history._lines[1].actions
+    assert actions[0].result == "Playing jazz."
+
+
+async def test_other_languages_have_the_model_word_the_result(call, speech, settings):
+    settings.voice.language = "es"
+    await call.ana.command("listen")
+    call.engines.answers.append([ToolCall("set_volume", {"percent": 80})])
+    await ask(call, call.ana, speech, "Sube el volumen", "El volumen está al ochenta.")
+    assert session(call).history.transcript().endswith("VibeBot: El volumen está al ochenta.")
+    assert "Always answer in Spanish." in call.engines.prompts[0][0]["content"]
+    assert call.engines.prompts[1][-1] == {
+        "role": "tool", "name": "set_volume", "content": "Volume 80 percent."
+    }  # fmt: skip
+
+
+@pytest.fixture
+async def stalling_song(call, monkeypatch):
+    """A server that sends the start of a song and then nothing."""
+    app = web.Application()
+
+    async def serve(request):
+        response = web.StreamResponse(headers={"Content-Length": "40000000"})
+        await response.prepare(request)
+        await response.write(to_wav(bytes(400_000), 48000))
+        await asyncio.sleep(60)
+        return response
+
+    app.router.add_get("/song.wav", serve)
+    runner = web.AppRunner(app, shutdown_timeout=0.1)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    url = f"http://127.0.0.1:{runner.addresses[0][1]}/song.wav"
+    monkeypatch.setattr("vibebot.music._extract", lambda *_: Song("stuck", "https://youtu.be/x", url, 200))
+    yield
+    await runner.cleanup()
+
+
+async def test_a_song_that_stalls_gives_way_and_leaves_no_process_behind(call, stalling_song, monkeypatch):
+    monkeypatch.setattr("vibebot.mixer.STALL_FRAMES", 25)
+    await call.ana.command("play", query="stuck")
+    await until(lambda: session(call).mixer._track)
+    process = session(call).mixer._track._source._process
+    await until(lambda: call.messages, within=20)
+    assert call.messages == ["**stuck** stopped halfway: YouTube sent no more audio."]
+    assert session(call).player.current is None
+    await until(lambda: process.poll() is not None)
+
+    monkeypatch.undo()
+    await until(lambda: not session(call).mixer.has_audio)
+
+
+async def test_leaving_ends_ffmpeg_and_a_lookup_that_is_still_running(call, stalling_song, monkeypatch):
+    from vibebot import music
+
+    await call.ana.command("play", query="stuck")
+    await until(lambda: session(call).mixer._track)
+    process = session(call).mixer._track._source._process
+    extract = music._extract
+
+    def slow(*args):
+        time.sleep(1)
+        return extract(*args)
+
+    monkeypatch.setattr("vibebot.music._extract", slow)
+    lookup = asyncio.create_task(call.ana.command("play", query="late"))
+    await asyncio.sleep(0.3)
+    await call.ana.command("leave")
+    await until(lambda: process.poll() is not None)
+    assert await lookup == ["I have left the voice channel."]
+
+
+async def test_leaving_does_not_wait_for_a_model_server_to_start(call, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    call.client.services.config = {
+        "llm": ServiceSettings(command="sleep 60", health_url="http://127.0.0.1:9/", startup_timeout=60)
+    }
+    listening = asyncio.create_task(call.ana.command("listen"))
+    await until(lambda: call.client.services.process("llm"))
+    process = call.client.services.process("llm")
+    started = time.monotonic()
+    assert await call.ana.command("leave") == ["Left."]
+    assert time.monotonic() - started < 3
+    assert process.poll() is not None
+    assert (await listening)[0].startswith("I can't listen yet")
+
+
+async def test_the_bot_hears_again_after_the_receiver_stops(call, speech):
+    await call.ana.command("listen")
+    session(call).voice.stop_listening()
+    await until(lambda: session(call).voice.is_listening())
+    await ask(call, call.ana, speech, "Still there?", "Yes.")
+
+
+async def test_kicking_the_bot_ends_the_session(call):
+    await call.ana.command("listen")
+    await call.kick_bot_from_voice()
+    await until(lambda: GUILD_ID not in call.client.sessions, within=15)
+
+
+async def test_moving_to_another_channel_stops_listening_and_forgets(call, speech):
+    await call.ana.command("listen")
+    await ask(call, call.ana, speech, "A secret", "Noted.")
+    await call.ana.join(OTHER_VOICE_CHANNEL_ID)
+    await call.ana.command("join")
+    await until(lambda: call.messages)
+    assert "stopped listening" in call.messages[0]
+    assert not session(call).listening
+    assert await call.ana.command("recap") == ["Nothing has been said yet."]
+
+
+async def test_status_recap_personality_and_volume(call, speech):
+    await call.ana.command("listen")
+    await ask(call, call.ana, speech, "Hello", "Hello.")
+    assert await call.ana.command("recap") == ["A recap."]
+    assert await call.ana.command("volume", level=30) == ["Volume 30%."]
+    assert await call.ana.command("personality", preset="pirate") == ["Personality: **pirate**."]
+    await ask(call, call.ana, speech, "Who are you?", "Arr.")
+    assert "pirate" in call.engines.prompts[-1][0]["content"]
+    [status] = await call.ana.command("status")
+    assert f"In <#{VOICE_CHANNEL_ID}>, listening, personality pirate." in status
+    assert "Last answer took" in status and "not answering" not in status
+    call.engines.error = BackendError("gone")
+    assert (await call.ana.command("status"))[0].count("**not answering**") == 3
+
+
+async def test_missing_permissions_are_named(call):
+    call.permissions = discord.Permissions(view_channel=True, speak=True).value
+    await call.dispatch("GUILD_CREATE", call._guild())
+    [reply] = await call.ana.command("listen")
+    assert reply == f"I need the permission Connect and Speak in <#{VOICE_CHANNEL_ID}>."

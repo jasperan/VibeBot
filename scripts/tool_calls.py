@@ -12,9 +12,9 @@ import time
 from types import SimpleNamespace
 
 from vibebot import config
-from vibebot.conversation import History
+from vibebot.conversation import Action, History
 from vibebot.llm import ChatModel, ToolCall
-from vibebot.session import TOOLS, music_situation
+from vibebot.tools import TOOLS, music_situation
 
 EXPECTED = {
     "Play some Miles Davis": "play_music",
@@ -65,7 +65,7 @@ async def main() -> None:
             history.heard("Ben", "Hey VibeBot, put on some slow jazz.")
             line = history.begin_reply()
             line.text = "Playing Take Five."
-            line.actions.append((ToolCall("play_music", {"query": "slow jazz"}), line.text))
+            line.actions.append(Action(ToolCall("play_music", {"query": "slow jazz"}), line.text))
             history.heard("Ana", "Oh, I like this one. Did you see Ben's new car?")
             history.heard("Ana", request)
             started, first, called = time.monotonic(), None, None

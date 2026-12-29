@@ -59,6 +59,8 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = ["models: uses the real speech models"]
+addopts = "-m 'not models'"
 filterwarnings = ["ignore:'audioop' is deprecated:DeprecationWarning"]
 
 [tool.ruff]

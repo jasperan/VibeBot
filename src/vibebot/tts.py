@@ -16,7 +16,7 @@ import numpy as np
 import websockets
 
 from vibebot.config import VoiceSettings
-from vibebot.errors import BackendError
+from vibebot.errors import BackendError, responds
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ class Synthesiser(Protocol):
     rate: int
 
     async def warm_up(self) -> None: ...
+    async def is_up(self) -> bool: ...
     def synthesise(self, text: str) -> AsyncIterator[bytes]: ...
     async def close(self) -> None: ...
 
@@ -74,6 +75,21 @@ def _download(name: str, sha256: str) -> Path:
     return path
 
 
+class _StoppableSession:
+    """An ONNX session whose current run another thread can end. Kokoro takes seconds for a long sentence,
+    and after an interruption nobody wants the rest of it."""
+
+    def __init__(self, session):
+        self._session = session
+        self.run_options = None
+
+    def run(self, outputs, inputs):
+        return self._session.run(outputs, inputs, self.run_options)
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+
 class LocalKokoro:
     """Kokoro 82M through ONNX Runtime inside this process, on one worker thread."""
 
@@ -99,7 +115,9 @@ class LocalKokoro:
             model, voices = (str(_download(name, sha)) for name, sha in KOKORO_FILES.items())
             options = onnxruntime.SessionOptions()
             options.intra_op_num_threads = min(8, os.cpu_count() or 4)  # more only get in each other's way
-            session = onnxruntime.InferenceSession(model, options, providers=["CPUExecutionProvider"])
+            session = _StoppableSession(
+                onnxruntime.InferenceSession(model, options, providers=["CPUExecutionProvider"])
+            )
             kokoro = Kokoro.from_session(session, voices)
             if self._voice not in kokoro.get_voices():
                 raise BackendError(
@@ -108,14 +126,24 @@ class LocalKokoro:
             self._kokoro = kokoro
         return self._kokoro
 
-    def _create(self, text: str) -> bytes:
+    def _create(self, text: str, run_options) -> bytes:
         language = KOKORO_LANGUAGES.get(self._voice[0], "en-us")
-        samples, _ = self._load().create(text, voice=self._voice, lang=language)
+        kokoro = self._load()
+        kokoro.sess.run_options = run_options
+        samples, _ = kokoro.create(text, voice=self._voice, lang=language)
         return (np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes()
 
     async def synthesise(self, text: str) -> AsyncIterator[bytes]:
+        from onnxruntime import RunOptions
+
+        run_options = RunOptions()
         try:
-            yield await asyncio.get_running_loop().run_in_executor(self._thread, self._create, text)
+            yield await asyncio.get_running_loop().run_in_executor(
+                self._thread, self._create, text, run_options
+            )
+        except asyncio.CancelledError:
+            run_options.terminate = True
+            raise
         except BackendError:
             raise
         except Exception as e:
@@ -124,6 +152,9 @@ class LocalKokoro:
     async def warm_up(self) -> None:
         async for _ in self.synthesise("Ready."):
             pass
+
+    async def is_up(self) -> bool:
+        return True
 
     async def close(self) -> None:
         self._thread.shutdown(wait=False, cancel_futures=True)
@@ -164,6 +195,9 @@ class OpenAISpeech:
     async def warm_up(self) -> None:
         async for _ in self.synthesise("Ready."):
             pass
+
+    async def is_up(self) -> bool:
+        return await responds(self._http, self._url + "/models")
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -223,6 +257,10 @@ class VibeVoiceTTS:
     async def warm_up(self) -> None:
         async for _ in self.synthesise("Ready."):
             pass
+
+    async def is_up(self) -> bool:
+        async with httpx.AsyncClient() as http:
+            return await responds(http, f"http://{self._host}/config")
 
     async def close(self) -> None:
         pass

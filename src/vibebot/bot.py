@@ -39,6 +39,7 @@ class VibeBot(commands.Bot):
         self.engines = Engines(settings)
         self.services = Services(settings.services)
         self.sessions: dict[int, Session] = {}
+        self._background: set[asyncio.Task] = set()
         self._connecting: dict[int, asyncio.Lock] = {}
 
     async def setup_hook(self) -> None:
@@ -61,13 +62,21 @@ class VibeBot(commands.Bot):
             await asyncio.sleep(5)
             if self.sessions.get(member.guild.id) is session and not session.voice.is_connected():
                 await self.end_session(member.guild.id)
+        elif member.id == self.user.id and before.channel and before.channel != after.channel:
+            session.moved()
+            session.people_changed()
         else:
             session.people_changed()
 
     async def join(self, channel: discord.VoiceChannel | discord.StageChannel, text_channel) -> Session:
         """Connect to a voice channel, or move there."""
         guild_id = channel.guild.id
-        async with self._connecting.setdefault(guild_id, asyncio.Lock()):
+        allowed = channel.permissions_for(channel.guild.me)
+        missing = [name for name in ("view_channel", "connect", "speak") if not getattr(allowed, name)]
+        if missing:
+            names = " and ".join(name.replace("_", " ").title() for name in missing)
+            raise UserError(f"I need the permission {names} in {channel.mention}.")
+        async with self._lock(guild_id):
             if session := self.sessions.get(guild_id):
                 if session.voice.channel != channel:
                     await session.voice.move_to(channel)
@@ -84,15 +93,26 @@ class VibeBot(commands.Bot):
                 self.services,
                 voice,
                 send=text_channel.send,
-                on_alone=lambda: self.end_session(guild_id),
+                on_alone=lambda: self._keep(self.end_session(guild_id)),
             )
             return session
 
+    def _keep(self, work) -> None:
+        """Run in the background; asyncio alone would not keep the task alive."""
+        task = asyncio.create_task(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def _lock(self, guild_id: int) -> asyncio.Lock:
+        """Joining and leaving one server happen one after the other."""
+        return self._connecting.setdefault(guild_id, asyncio.Lock())
+
     async def end_session(self, guild_id: int) -> None:
-        session = self.sessions.pop(guild_id, None)
-        if session is None:
-            return
-        await session.close()
+        async with self._lock(guild_id):
+            session = self.sessions.pop(guild_id, None)
+            if session is None:
+                return
+            await session.close()
         if not self.sessions:
             await self.services.stop()
 
@@ -109,6 +129,14 @@ def _clock(seconds: int) -> str:
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
 
+def _voice_problem(state: discord.VoiceState | None) -> str:
+    if state and state.deaf:
+        return "**I am server-deafened, so I hear nothing until somebody changes that.** "
+    if state and (state.mute or state.suppress):
+        return "**I am not allowed to speak here, so nobody will hear me until somebody changes that.** "
+    return ""
+
+
 @app_commands.guild_only()
 class Commands(commands.Cog):
     def __init__(self, bot: VibeBot):
@@ -119,7 +147,7 @@ class Commands(commands.Cog):
         if isinstance(error, (UserError, MusicError)):
             message = str(error)
         elif isinstance(error, discord.Forbidden):
-            message = "Discord won't let me do that. I need the Connect and Speak permissions here."
+            message = "Discord won't let me do that; my role lacks a permission here."
         else:
             log.error("/%s failed", interaction.command and interaction.command.name, exc_info=error)
             message = "Something went wrong; the details are in the bot's log."
@@ -184,8 +212,9 @@ class Commands(commands.Cog):
             "named": f"Say “{name}” to talk to me.",
             "auto": f"Just talk; when there are several of you, say “{name}” first.",
         }[self.bot.settings.voice.reply_when]
+        problem = _voice_problem(session.voice.guild.me.voice)
         await interaction.followup.send(
-            f"Listening in {session.voice.channel.mention}. {how} "
+            f"{problem}Listening in {session.voice.channel.mention}. {how} "
             "What you say is turned into text to answer you and is not saved. /listen again to stop."
         )
 
@@ -296,14 +325,14 @@ class Commands(commands.Cog):
                 lines.append(
                     f"Voice frames that could not be decrypted: {session.sink.undecryptable} of {total}."
                 )
-        engines = bot.engines
-        lines.append(
-            f"Hears with {engines.asr.name}, thinks with {engines.llm.name}, speaks with {engines.tts.name}."
+        engines = {"Hears": bot.engines.asr, "Thinks": bot.engines.llm, "Speaks": bot.engines.tts}
+        urls = {name: service.health_url for name, service in bot.services.config.items()}
+        up, healthy = await asyncio.gather(
+            asyncio.gather(*(engine.is_up() for engine in engines.values())),
+            asyncio.gather(*(is_healthy(url) if url else asyncio.sleep(0) for url in urls.values())),
         )
-        urls = {name: s.get("health_url") for name, s in bot.services.config.items()}
-        healthy = await asyncio.gather(
-            *(is_healthy(url) if url else asyncio.sleep(0) for url in urls.values())
-        )
+        for (verb, engine), ok in zip(engines.items(), up, strict=True):
+            lines.append(f"{verb} with {engine.name}{'' if ok else ': **not answering**'}")
         for name, ok in zip(urls, healthy, strict=True):
             process = bot.services.process(name)
             managed = f", pid {process.pid}" if process and process.poll() is None else ""

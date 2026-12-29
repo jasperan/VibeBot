@@ -44,9 +44,11 @@ def test_configs_written_for_0_1_keep_their_backends():
         ({"voice": {"silence_treshold_ms": 300}}, "did you mean silence_threshold_ms"),
         ({"voice": {"asr_backend": "wisper"}}, "use one of: local, openai, vibevoice"),
         ({"voice": {"asr_backend": "openai"}}, "voice.asr_url is needed"),
-        ({"llm": {"max_tokens": "many"}}, "llm.max_tokens is 'many'; expected int"),
+        ({"llm": {"max_tokens": "many"}}, "llm.max_tokens is 'many'; expected a whole number"),
         ({"music": {"default_volume": 50}}, "between 0.0 and 1.0"),
         ({"services": {"llm": {"cwd": "/"}}}, "services.llm needs a command"),
+        ({"services": {"llm": {"command": "x", "helth_url": "y"}}}, "services.llm.helth_url"),
+        ({"services": {"llm": {"command": "x", "startup_timeout": "soon"}}}, "expected a whole number"),
         (["token"], "must be a set of sections"),
         ({"voice": 3}, "voice must be a section"),
     ],
@@ -133,10 +135,12 @@ def test_somebody_who_never_stops_is_cut_into_pieces(frames):
     [
         ("Hey VibeBot, what's up?", True),
         ("vibe bot play something", True),
-        ("Hey Vibe Bott.", True),
         ("Vybebot, stop", True),
         ("VibeBotStop.", True),
         ("I like the vibe here", False),
+        ("I like the vibe about this place", False),
+        ("The vibe but not the food", False),
+        ("Good vibe both days", False),
         ("That robot is about to fall", False),
         ("", False),
     ],
@@ -247,6 +251,8 @@ def test_only_youtube_links_are_looked_up(query):
 
 def test_everything_else_is_a_search():
     assert search_query("https://youtu.be/abc") == "https://youtu.be/abc"
+    assert search_query("youtu.be/abc") == "https://youtu.be/abc"
+    assert search_query("www.youtube.com/watch?v=a") == "https://www.youtube.com/watch?v=a"
     assert search_query("file:thing song") == "ytsearch1:file:thing song"
     with pytest.raises(MusicError):
         search_query("   ")

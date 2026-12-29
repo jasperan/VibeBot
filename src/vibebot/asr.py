@@ -17,7 +17,7 @@ import httpx
 import numpy as np
 
 from vibebot.config import VoiceSettings
-from vibebot.errors import BackendError
+from vibebot.errors import BackendError, responds
 from vibebot.turns import RATE
 
 TIMEOUT = httpx.Timeout(60, connect=5)
@@ -27,6 +27,7 @@ class Recogniser(Protocol):
     name: str
 
     async def warm_up(self) -> None: ...
+    async def is_up(self) -> bool: ...
     async def transcribe(self, pcm: bytes) -> str: ...
     async def close(self) -> None: ...
 
@@ -65,8 +66,8 @@ class LocalWhisper:
         self._language = None if settings.language == "auto" else settings.language
         # Whisper has never read "VibeBot". Shown it in use, it got the name right in 36 of 36 synthetic test
         # sentences instead of 23; passing it as a hotword made it drop the name altogether at times.
-        names = settings.wake_words
-        self._prompt = " ".join(f"Hey {n}, how are you? {n}, play a song." for n in names) or None
+        # Only the names: with an English sentence in it, the small models translate other languages.
+        self._prompt = " ".join(f"{n}, {n}!" for n in settings.wake_words) or None
         self._model = None
         try:
             import faster_whisper  # noqa: F401  see Engines
@@ -114,6 +115,9 @@ class LocalWhisper:
     async def warm_up(self) -> None:
         await self._run(self._transcribe, bytes(RATE))
 
+    async def is_up(self) -> bool:
+        return True
+
     async def transcribe(self, pcm: bytes) -> str:
         return await self._run(self._transcribe, pcm)
 
@@ -142,6 +146,9 @@ class _HTTPRecogniser:
 
     async def warm_up(self) -> None:
         await self.transcribe(bytes(RATE))
+
+    async def is_up(self) -> bool:
+        return await responds(self._http, self._url + "/models")
 
     async def close(self) -> None:
         await self._http.aclose()
