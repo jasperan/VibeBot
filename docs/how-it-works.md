@@ -37,6 +37,12 @@ length. Two hundred milliseconds of voiced audio are needed before something cou
 While an answer is being prepared and the person goes on talking, the answer waits. If they said something new, it is dropped
 and a new one is written that knows both parts.
 
+Talking over an answer pauses it within a fifth of a second. What happens next depends on the recogniser: words replace the
+answer, and silence, which is what a cough or a slammed door comes out as, lets it go on.
+
+Sentences are recognised one at a time. The person the bot is talking with goes first, and when more than four are waiting the
+oldest side talk is skipped, because an answer that comes ten seconds late is worth less than a gap in the history.
+
 ## Answering
 
 The answer is synthesised as it is written, sentence by sentence, and clause by clause while nothing is queued yet. Each piece
@@ -46,6 +52,12 @@ written.
 Small models are easily talked out of using tools. What helped, measured with `scripts/tool_calls.py`: showing earlier tool
 calls in the history as tool calls, "quieter" and "louder" as tools of their own instead of a number to work out, telling the
 model what is playing, and a low temperature.
+
+Asking for a song starts a search that belongs to the call and not to the answer, so saying "thanks" while it runs does not
+cancel it. In English the result of a tool is spoken as it is; in other languages the model is asked to put it into words.
+
+When a model fails, what was already written is still said, then two falling notes play and the reason goes to the text channel.
+A silent bot would look like one that did not hear you.
 
 ## Speaking
 

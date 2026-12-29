@@ -80,7 +80,7 @@ voice:
 ## Letting the bot start them
 
 Servers listed under `services` are started by the first `/listen`, with the bot waiting until `health_url` answers, and
-stopped when it leaves the last call or exits. One that is already running is used as it is. Output goes to
+stopped when it leaves the last call or exits. `vibebot check` and `vibebot talk` start and stop them too. One that is already running is used as it is. Output goes to
 `~/.cache/vibebot/logs/<name>.log`.
 
 ```yaml

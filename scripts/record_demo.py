@@ -86,7 +86,7 @@ async def main() -> None:
         async def watch() -> None:
             while True:
                 now = time.monotonic() - origin
-                if session.mixer.speaking:
+                if session.mixer.speaking and not session.mixer.speech_paused:
                     if talking and now - talking[-1][1] < 0.5:
                         talking[-1][1] = now
                     else:

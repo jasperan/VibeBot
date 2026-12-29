@@ -1,102 +1,102 @@
 {
   "llm": "qwen3.5:4b at http://localhost:11634",
-  "asr": "whisper small (cuda)",
+  "asr": "whisper base (cpu)",
   "tts": "Kokoro (af_heart)",
   "final_volume": 35,
   "undecryptable": 0,
-  "seconds": 61.104144965996966,
+  "seconds": 62.99622221500613,
   "talking": [
     [
-      5.42364013614133,
-      11.254859476117417
+      6.046611789148301,
+      13.276155889034271
     ],
     [
-      16.6909971840214,
-      22.983734298031777
+      18.912785669090226,
+      24.2081423450727
     ],
     [
-      28.444354309001938,
-      29.982287941966206
+      29.840574403991923,
+      31.37819328997284
     ],
     [
-      49.02698672609404,
-      51.96788390702568
+      49.86504177516326,
+      52.820169852115214
     ],
     [
-      56.309195009060204,
-      58.09113874705508
+      58.18613506807014,
+      59.97485761297867
     ]
   ],
   "events": [
     {
       "who": "Ana",
       "said": "Hey VibeBot, how far away is the moon?",
-      "start": 0.001275321003049612,
-      "end": 2.5826086543966085,
-      "timing": "2.8 s (end of turn 0.6, speech recognition 0.1, language model 0.5, voice 1.6)",
-      "answered_after": 2.82
+      "start": 0.0014115071389824152,
+      "end": 2.5827448405325413,
+      "timing": "3.4 s (end of turn 0.6, speech recognition 0.7, language model 0.8, voice 1.3)",
+      "answered_after": 3.42
     },
     {
       "who": "VibeBot",
-      "said": "The moon is about 238,900 miles away from Earth. That's pretty far!",
-      "end": 11.2762293710839
+      "said": "The moon is about 238,900 miles away. That's pretty far! Want to listen to some space music?",
+      "end": 13.297224623151124
     },
     {
       "who": "Ana",
       "said": "And how long does light take to get here from there?",
-      "start": 11.277160238940269,
-      "end": 13.879826905671507,
-      "timing": "2.7 s (end of turn 0.6, speech recognition 0.1, language model 0.5, voice 1.5)",
-      "answered_after": 2.73
+      "start": 13.297626942163333,
+      "end": 15.900293608894572,
+      "timing": "3.0 s (end of turn 0.6, speech recognition 0.6, language model 0.4, voice 1.4)",
+      "answered_after": 2.98
     },
     {
       "who": "VibeBot",
-      "said": "Light takes about 1.3 seconds to travel from the moon to Earth. Pretty fast for such a huge distance!",
-      "end": 23.004537451080978
+      "said": "Light takes about 1.3 seconds to travel from the moon to Earth. Pretty quick, huh?",
+      "end": 24.22858012910001
     },
     {
       "who": "Ben",
       "said": "Hey VibeBot, put on some slow jazz.",
-      "start": 23.51955905696377,
-      "end": 26.399559056852013,
-      "timing": "2.1 s (end of turn 0.6, speech recognition 0.1, language model 0.6, voice 0.8)",
-      "answered_after": 2.12
+      "start": 24.753706044051796,
+      "end": 27.633706043940037,
+      "timing": "2.3 s (end of turn 0.6, speech recognition 0.5, language model 0.5, voice 0.6)",
+      "answered_after": 2.27
     },
     {
       "who": "VibeBot",
       "said": "Playing Slow Blue Morning.",
-      "end": 30.002777692163363
+      "end": 31.409193620085716
     },
     {
       "who": "Ana",
       "said": "Oh, I like this one. Did you see Ben's new car?",
-      "start": 33.00455003906973,
-      "end": 35.75655003916472
+      "start": 34.410660973982885,
+      "end": 37.16266097407788
     },
     {
       "who": "Ben",
       "said": "VibeBot, tell us a long story about a haunted lighthouse.",
-      "start": 41.966590779135004,
-      "end": 46.04125744570047,
-      "timing": "3.0 s (end of turn 0.6, speech recognition 0.2, language model 0.6, voice 1.6)",
-      "answered_after": 3.01
+      "start": 43.34012643597089,
+      "end": 47.41479310253635,
+      "timing": "2.4 s (end of turn 0.6, speech recognition 0.4, language model 0.8, voice 0.6)",
+      "answered_after": 2.43
     },
     {
       "who": "VibeBot",
-      "said": "Once there was a lighthouse on a jagged cliff where fog rolled in thick and fast. (interrupted)"
+      "said": "Once upon a time, there was an old lighthouse perched on a jagged cliff that no one dared to visit. (interrupted)"
     },
     {
       "who": "Ben",
       "said": "Hang on. Can you turn the music down a little?",
-      "start": 51.52244095504284,
-      "end": 54.44110762164928,
-      "timing": "2.0 s (end of turn 0.6, speech recognition 0.1, language model 0.4, voice 0.8)",
-      "answered_after": 1.98
+      "start": 52.36002536700107,
+      "end": 55.27869203360751,
+      "timing": "3.0 s (end of turn 0.6, speech recognition 1.3, language model 0.4, voice 0.7)",
+      "answered_after": 3.02
     },
     {
       "who": "VibeBot",
       "said": "Volume 35 percent.",
-      "end": 58.10396015201695
+      "end": 59.995941716013476
     }
   ]
 }
