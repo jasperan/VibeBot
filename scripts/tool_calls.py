@@ -1,0 +1,73 @@
+"""How reliably does a model control the music? Asks for things in mid-conversation and counts right reactions.
+
+    uv run python scripts/tool_calls.py qwen3.5:4b qwen3.5:9b
+
+Uses the llm section of config.yaml, with the model names given here.
+"""
+
+import argparse
+import asyncio
+import statistics
+import time
+from types import SimpleNamespace
+
+from vibebot import config
+from vibebot.conversation import History
+from vibebot.llm import ChatModel, ToolCall
+from vibebot.session import TOOLS, music_situation
+
+EXPECTED = {
+    "Play some Miles Davis": "play_music",
+    "Can you put on something relaxing?": "play_music",
+    "Hey VibeBot, play Bohemian Rhapsody": "play_music",
+    "Turn it down a bit": "set_volume",
+    "Set the volume to thirty": "set_volume",
+    "Skip this one": "skip_song",
+    "Pause that for a second": "pause_music",
+    "Stop the music please": "stop_music",
+    "What song is this?": None,
+    "Do you like music?": None,
+    "How far away is the moon?": None,
+    "Who sings Hey Jude?": None,
+    "Tell me a joke": None,
+    "Thanks, that's all for now": None,
+}
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("models", nargs="+")
+    parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--rounds", type=int, default=2)
+    args = parser.parse_args()
+    settings = config.load(args.config).llm
+    song = SimpleNamespace(title="Take Five")
+    situation = music_situation(SimpleNamespace(current=song, volume=50, paused=False, queue=[1, 2]))
+
+    for name in args.models:
+        settings.model = name
+        model = ChatModel(settings)
+        await model.warm_up()
+        right, wrong, waits = 0, [], []
+        for request, expected in list(EXPECTED.items()) * args.rounds:
+            history = History(10)
+            history.heard("Ana", "Hey VibeBot, are you there?")
+            history.begin_reply().text = "Yes, I'm here."
+            history.heard("Ana", request)
+            started, first, called = time.monotonic(), None, None
+            async for part in model.stream(history.messages(settings.system_prompt, situation), TOOLS):
+                first = first or time.monotonic() - started
+                if isinstance(part, ToolCall):
+                    called = called or part.name
+            waits.append(first or 0)
+            right += called == expected
+            if called != expected:
+                wrong.append(f"{request!r} -> {called or 'only talked'}")
+        total = right + len(wrong)
+        print(f"{name}: {right}/{total} right, first token after {statistics.median(waits):.2f} s (median)")
+        for line in sorted(set(wrong)):
+            print("   ", line)
+        await model.close()
+
+
+asyncio.run(main())
