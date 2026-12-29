@@ -22,6 +22,7 @@ pytestmark = pytest.mark.models
         ("es", "ef_dora", "VibeBot, ¿cuál es la capital de Francia?"),
         ("fr", "ff_siwis", "VibeBot, quelle est la capitale de l'Espagne ?"),
         ("it", "if_sara", "VibeBot, qual è la capitale della Francia?"),
+        ("pt", "pf_dora", "VibeBot, qual é a capital da França?"),
     ],
 )
 async def test_what_the_voice_says_is_understood_in_its_language(language, voice, sentence):

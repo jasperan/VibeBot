@@ -29,7 +29,7 @@ from vibebot.turns import RATE
 # Said by the voice and then given to the recogniser
 CHECK_SENTENCES = {
     "en": "The quick brown fox jumps over the lazy dog.",
-    "es": "Mañana vamos a comer paella en la playa.",
+    "es": "Baja un poco la música, por favor.",
     "fr": "Demain nous allons manger une glace à la plage.",
     "it": "Domani andiamo a mangiare un gelato in spiaggia.",
     "pt": "Amanhã vamos comer um sorvete na praia.",
@@ -284,4 +284,5 @@ async def _check_models(engines, language: str, report) -> None:
     text = await timed("speech recognition", engines.asr, lambda: engines.asr.transcribe(pcm))
     if text is not None and language in CHECK_SENTENCES:
         same = SequenceMatcher(None, text.lower(), sentence.lower()).ratio() > 0.8
-        report(same, "round trip", f"heard itself say “{text}”")
+        hint = "" if same else f" instead of “{sentence}”; a larger voice.asr_model may help"
+        report(same, "round trip", f"heard itself say “{text}”{hint}")

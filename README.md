@@ -98,7 +98,8 @@ Everything but the token has a default; [`config.example.yaml`](config.example.y
 reported by name when the bot starts.
 
 - **Other languages:** set `language` and a `tts_voice` that speaks it, such as `es` and `ef_dora`. Tested with Kokoro's
-  Spanish, French and Italian voices. Error messages and `/commands` stay English.
+  Spanish, French, Italian and Portuguese voices. The small default recogniser makes more mistakes there, most of all in
+  Spanish; `asr_model: small` fixed them at 0.7 s more per sentence. Error messages and `/commands` stay English.
 - **Other models:** any Ollama model with tool support works, but not all are good at it. Asked for music and other things in
   mid-conversation, `qwen3.5:4b` reacted correctly 54 times out of 60 and the larger `qwen3.5:9b` 50 times out of 60
   (`uv run python scripts/tool_calls.py --rounds 3 qwen3.5:4b qwen3.5:9b`).
@@ -130,7 +131,7 @@ Start with `uv run vibebot check`, then `/status`. `uv run vibebot --verbose` lo
 ```bash
 uv sync --extra local
 uv run pytest            # about four minutes, no GPU, token or network needed
-uv run pytest -m models  # the real speech models, in four languages
+uv run pytest -m models  # the real speech models, in five languages
 uv run ruff check . && uv run ruff format --check .
 ```
 

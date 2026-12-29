@@ -14,7 +14,7 @@ else was installed that could.
 - `vibebot check` tests the setup; `vibebot talk` answers a question without Discord.
 - Any OpenAI-compatible server for recognition and synthesis.
 - Talking over it pauses it; a cough does not cost you the answer.
-- Languages other than English, tested in Spanish, French and Italian.
+- Languages other than English, tested in Spanish, French, Italian and Portuguese.
 - People who join a call it is listening in are told so.
 - It leaves an empty channel after a minute.
 - A Dockerfile, and a systemd unit in `docs/deploy.md`.
