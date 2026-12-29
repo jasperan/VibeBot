@@ -9,6 +9,7 @@ The people are Kokoro voices. YouTube search is replaced by --song; everything e
 import argparse
 import asyncio
 import json
+import logging
 import sys
 import time
 import wave
@@ -28,6 +29,13 @@ from vibebot.config import VoiceSettings
 
 RATE = 48000
 
+MOON = "Hey VibeBot, how far away is the moon?"
+LIGHT = "And how long does light take to get here from there?"
+JAZZ = "Hey VibeBot, put on some slow jazz."
+CAR = "Oh, I like this one. Did you see Ben's new car?"
+STORY = "VibeBot, tell us a long story about a haunted lighthouse."
+QUIETER = "Hang on. Can you turn the music down a little?"
+
 
 class Person:
     def __init__(self, member, voice: str):
@@ -45,6 +53,8 @@ async def main() -> None:
     parser.add_argument("--title", default="Slow Blue Morning")
     parser.add_argument("--output", type=Path, default=Path("docs/demo"))
     args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s")
+    logging.getLogger("vibebot").setLevel(logging.DEBUG)
     settings = config.load()
     patch = pytest.MonkeyPatch()
     server = FakeDiscord()
@@ -58,7 +68,7 @@ async def main() -> None:
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     url = f"http://127.0.0.1:{runner.addresses[0][1]}/song.wav"
-    patch.setattr(music, "_extract", lambda query: music.Song(args.title, "", url, 180))
+    patch.setattr(music, "_extract", lambda query, cookies: music.Song(args.title, "", url, 180))
 
     async with server.run(patch):
         bot = VibeBot(settings)
@@ -66,24 +76,45 @@ async def main() -> None:
         connection = asyncio.create_task(bot.connect())
         await bot.wait_until_ready()
         await ana.member.join()
+        texts = {ana: [MOON, LIGHT, CAR], ben: [JAZZ, STORY, QUIETER]}
+        lines = {text: await person.prepare(text) for person, said in texts.items() for text in said}
         print(*await ana.member.command("listen"))
         session = bot.sessions[GUILD_ID]
         origin = time.monotonic()
+        talking: list[list[float]] = []  # when the bot was speaking, as opposed to playing music
+
+        async def watch() -> None:
+            while True:
+                now = time.monotonic() - origin
+                if session.mixer.speaking:
+                    if talking and now - talking[-1][1] < 0.5:
+                        talking[-1][1] = now
+                    else:
+                        talking.append([now, now])
+                await asyncio.sleep(0.02)
+
+        watcher = asyncio.create_task(watch())
 
         async def say(person: Person, text: str, cut_in_after: float | None = None) -> None:
             """Speak and wait for the answer, or start talking that long into the bot's next answer."""
-            mono = await person.prepare(text)
+            mono = lines[text]
             stereo = np.repeat(np.frombuffer(mono, dtype=np.int16), 2).tobytes()
             if cut_in_after is not None:
                 played = session.mixer.speech_played
-                while session.mixer.speech_played < played + cut_in_after * RATE * 4:
-                    await asyncio.sleep(0.01)
+                async with asyncio.timeout(20):
+                    while session.mixer.speech_played < played + cut_in_after * RATE * 4:
+                        await asyncio.sleep(0.01)
             replied = session._reply
             started = time.monotonic()
             await person.member.speak(stereo)
             ended = started + len(mono) / 2 / RATE
             spoken.append((started - origin, np.frombuffer(mono, dtype=np.int16)))
-            event = {"who": person.member.name, "said": text, "start": started - origin, "end": ended - origin}
+            event = {
+                "who": person.member.name,
+                "said": text,
+                "start": started - origin,
+                "end": ended - origin,
+            }
             events.append(event)
             deadline = time.monotonic() + 6
             while session._reply is replied and time.monotonic() < deadline:
@@ -98,26 +129,31 @@ async def main() -> None:
 
         async def finish() -> None:
             await asyncio.wait([session._reply])
-            events.append({"who": "VibeBot", "said": session.history._lines[-1].text, "end": time.monotonic() - origin})
+            events.append(
+                {"who": "VibeBot", "said": session.history._lines[-1].text, "end": time.monotonic() - origin}
+            )
 
-        await say(ana, "Hey VibeBot, how far away is the moon?")
+        await say(ana, MOON)
         await finish()
-        await say(ana, "And how long does light take to get here from there?")
+        await say(ana, LIGHT)
         await finish()
         await ben.member.join()
         await asyncio.sleep(0.5)
-        await say(ben, "Hey VibeBot, put on some slow jazz.")
+        await say(ben, JAZZ)
         await finish()
         await asyncio.sleep(3)
-        await say(ana, "Oh, I like this one. Did you see Ben's new car?")
-        await say(ben, "VibeBot, tell us a long story about a haunted lighthouse.")
-        await say(ben, "Okay, stop. Just turn the music down a little.", cut_in_after=2.5)
+        await say(ana, CAR)
+        await say(ben, STORY)
+        story = session.history._lines[-1]
+        await say(ben, QUIETER, cut_in_after=2.5)
+        events.insert(-1, {"who": "VibeBot", "said": story.text})
         await finish()
         await asyncio.sleep(3)
         length = time.monotonic() - origin
         bot_audio = server.heard_since(origin)
         offset = max(0.0, server.recording_started - origin)
         volume = session.player.volume
+        watcher.cancel()
         await bot.close()
         connection.cancel()
         await asyncio.wait([connection])
@@ -137,7 +173,7 @@ async def main() -> None:
         wav.setframerate(RATE)
         wav.writeframes(both.tobytes())
     report = {"llm": bot.engines.llm.name, "asr": bot.engines.asr.name, "tts": bot.engines.tts.name,
-              "final_volume": volume, "undecryptable": session.sink.undecryptable, "events": events}  # fmt: skip
+              "final_volume": volume, "undecryptable": session.sink.undecryptable, "seconds": length, "talking": talking, "events": events}  # fmt: skip
     (args.output / "call.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
 

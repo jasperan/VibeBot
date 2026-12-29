@@ -1,0 +1,102 @@
+{
+  "llm": "qwen3.5:4b at http://localhost:11634",
+  "asr": "whisper small (cuda)",
+  "tts": "Kokoro (af_heart)",
+  "final_volume": 35,
+  "undecryptable": 0,
+  "seconds": 61.104144965996966,
+  "talking": [
+    [
+      5.42364013614133,
+      11.254859476117417
+    ],
+    [
+      16.6909971840214,
+      22.983734298031777
+    ],
+    [
+      28.444354309001938,
+      29.982287941966206
+    ],
+    [
+      49.02698672609404,
+      51.96788390702568
+    ],
+    [
+      56.309195009060204,
+      58.09113874705508
+    ]
+  ],
+  "events": [
+    {
+      "who": "Ana",
+      "said": "Hey VibeBot, how far away is the moon?",
+      "start": 0.001275321003049612,
+      "end": 2.5826086543966085,
+      "timing": "2.8 s (end of turn 0.6, speech recognition 0.1, language model 0.5, voice 1.6)",
+      "answered_after": 2.82
+    },
+    {
+      "who": "VibeBot",
+      "said": "The moon is about 238,900 miles away from Earth. That's pretty far!",
+      "end": 11.2762293710839
+    },
+    {
+      "who": "Ana",
+      "said": "And how long does light take to get here from there?",
+      "start": 11.277160238940269,
+      "end": 13.879826905671507,
+      "timing": "2.7 s (end of turn 0.6, speech recognition 0.1, language model 0.5, voice 1.5)",
+      "answered_after": 2.73
+    },
+    {
+      "who": "VibeBot",
+      "said": "Light takes about 1.3 seconds to travel from the moon to Earth. Pretty fast for such a huge distance!",
+      "end": 23.004537451080978
+    },
+    {
+      "who": "Ben",
+      "said": "Hey VibeBot, put on some slow jazz.",
+      "start": 23.51955905696377,
+      "end": 26.399559056852013,
+      "timing": "2.1 s (end of turn 0.6, speech recognition 0.1, language model 0.6, voice 0.8)",
+      "answered_after": 2.12
+    },
+    {
+      "who": "VibeBot",
+      "said": "Playing Slow Blue Morning.",
+      "end": 30.002777692163363
+    },
+    {
+      "who": "Ana",
+      "said": "Oh, I like this one. Did you see Ben's new car?",
+      "start": 33.00455003906973,
+      "end": 35.75655003916472
+    },
+    {
+      "who": "Ben",
+      "said": "VibeBot, tell us a long story about a haunted lighthouse.",
+      "start": 41.966590779135004,
+      "end": 46.04125744570047,
+      "timing": "3.0 s (end of turn 0.6, speech recognition 0.2, language model 0.6, voice 1.6)",
+      "answered_after": 3.01
+    },
+    {
+      "who": "VibeBot",
+      "said": "Once there was a lighthouse on a jagged cliff where fog rolled in thick and fast. (interrupted)"
+    },
+    {
+      "who": "Ben",
+      "said": "Hang on. Can you turn the music down a little?",
+      "start": 51.52244095504284,
+      "end": 54.44110762164928,
+      "timing": "2.0 s (end of turn 0.6, speech recognition 0.1, language model 0.4, voice 0.8)",
+      "answered_after": 1.98
+    },
+    {
+      "who": "VibeBot",
+      "said": "Volume 35 percent.",
+      "end": 58.10396015201695
+    }
+  ]
+}
