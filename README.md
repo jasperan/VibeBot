@@ -103,7 +103,7 @@ reported by name when the bot starts.
 - **Other models:** any Ollama model with tool support works, but not all are good at it. Asked for music and other things in
   mid-conversation, `qwen3.5:4b` reacted correctly 54 times out of 60 and the larger `qwen3.5:9b` 50 times out of 60
   (`uv run python scripts/tool_calls.py --rounds 3 qwen3.5:4b qwen3.5:9b`).
-- **vLLM, LM Studio, OpenAI-compatible speech servers, Microsoft VibeVoice:** see [docs/backends.md](docs/backends.md).
+- **Muse-Glimmer, vLLM, LM Studio, OpenAI-compatible speech servers, Microsoft VibeVoice:** see [docs/backends.md](docs/backends.md).
 
 ## When something is wrong
 

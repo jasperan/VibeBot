@@ -19,6 +19,21 @@ llm:
   # api_key: ""
 ```
 
+## Language model: Muse-Glimmer
+
+[Muse-Glimmer](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-1.9bpw-OR)
+is an opt-in, text-only model. Run it on its own ExLlamaV3 server through TabbyAPI (about 8.7 GB of free GPU memory),
+not Ollama or llama.cpp. Replace the `llm:` block in `config.yaml`:
+
+```yaml
+llm:
+  backend: muse-glimmer
+  # base_url: http://127.0.0.1:8020/v1
+```
+
+No API key is needed for a local server. The preset lets the model think before it speaks and gives it
+4,096 tokens by default. Change `base_url` if your server listens elsewhere. Speech settings stay the same.
+
 ## Speech over HTTP
 
 `openai` means the `/v1/audio/transcriptions` and `/v1/audio/speech` endpoints. [Speaches](https://github.com/speaches-ai/speaches)

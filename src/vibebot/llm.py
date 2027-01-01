@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from vibebot.config import LLMSettings
+from vibebot.config import MUSE_GLIMMER, LLMSettings
 from vibebot.errors import BackendError, responds
 
 LOAD_TIMEOUT = 300  # reading a model from disk into the GPU
 FIRST_TIMEOUT = 45  # seconds to the first word
 NEXT_TIMEOUT = 15  # and between words
+MUSE_TIMEOUT = 600
 CONTEXT_TOKENS = 8192  # Ollama would otherwise cut long conversations at 4096
 
 
@@ -26,13 +27,15 @@ class ToolCall:
 class ChatModel:
     def __init__(self, settings: LLMSettings):
         self._settings = settings
+        self._muse = settings.backend == MUSE_GLIMMER
         self._url = settings.base_url.rstrip("/")
         if settings.backend == "ollama":
             self._url = self._url.removesuffix("/v1")
         headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
-        self._http = httpx.AsyncClient(timeout=httpx.Timeout(LOAD_TIMEOUT, connect=5), headers=headers)
+        timeout = MUSE_TIMEOUT if self._muse else LOAD_TIMEOUT
+        self._http = httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5), headers=headers)
         # vLLM switches Qwen's thinking off with this; some other servers reject unknown fields.
-        self._template_options = {"chat_template_kwargs": {"enable_thinking": False}}
+        self._template_options = {} if self._muse else {"chat_template_kwargs": {"enable_thinking": False}}
         self.name = f"{settings.model} at {self._url}"
 
     async def stream(
@@ -40,7 +43,7 @@ class ChatModel:
         messages: list[dict],
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
-        patience: float = FIRST_TIMEOUT,
+        patience: float | None = None,
     ) -> AsyncIterator[str | ToolCall]:
         """Yields text as it is generated, and tool calls once they are complete.
 
@@ -48,6 +51,8 @@ class ChatModel:
         by one {"role": "tool", "name": ..., "content": ...} per call.
         """
         limit = max_tokens or self._settings.max_tokens
+        if patience is None:
+            patience = MUSE_TIMEOUT if self._muse else FIRST_TIMEOUT
         parts = self._ollama if self._settings.backend == "ollama" else self._openai
         try:
             async with aclosing(parts(messages, tools, limit)) as stream:
@@ -57,7 +62,7 @@ class ChatModel:
                     if part is None:
                         return
                     yield part
-                    patience = NEXT_TIMEOUT
+                    patience = MUSE_TIMEOUT if self._muse else NEXT_TIMEOUT
         except TimeoutError:
             raise BackendError(f"the language model at {self._url} has stopped answering") from None
         except httpx.HTTPError as e:
@@ -71,7 +76,11 @@ class ChatModel:
         return "".join([part async for part in self.stream(messages, **options) if isinstance(part, str)])
 
     async def warm_up(self) -> None:
-        await self.complete([{"role": "user", "content": "Hi"}], max_tokens=1, patience=LOAD_TIMEOUT)
+        await self.complete(
+            [{"role": "user", "content": "Hi"}],
+            max_tokens=self._settings.token_budget(1),
+            patience=None if self._muse else LOAD_TIMEOUT,
+        )
 
     async def is_up(self) -> bool:
         path = "/api/version" if self._settings.backend == "ollama" else "/models"
@@ -113,13 +122,17 @@ class ChatModel:
             "model": self._settings.model,
             "messages": _for_openai(messages),
             "max_tokens": limit,
-            "temperature": self._settings.temperature,
             "stream": True,
-            **self._template_options,
         }
+        if self._muse:
+            request["reasoning_effort"] = "low"
+        else:
+            request.update(temperature=self._settings.temperature, **self._template_options)
         if tools:
             request |= {"tools": tools, "tool_choice": "auto"}
         calls: dict[int, dict] = {}
+        visible = False
+        finish_reason = None
         async with self._http.stream("POST", f"{self._url}/chat/completions", json=request) as response:
             rejected = response.status_code in (400, 422) and bool(self._template_options)
             if rejected and "chat_template_kwargs" in (await response.aread()).decode(errors="replace"):
@@ -134,14 +147,22 @@ class ChatModel:
                         raise BackendError(f"the language model failed: {event['error']}")
                     if not event.get("choices"):
                         continue
-                    delta = event["choices"][0].get("delta") or {}
-                    if delta.get("content"):
-                        yield delta["content"]
+                    choice = event["choices"][0]
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    delta = choice.get("delta") or {}
+                    if text := delta.get("content"):
+                        visible = visible or bool(text.strip())
+                        yield text
                     for piece in delta.get("tool_calls") or []:
                         call = calls.setdefault(piece.get("index", 0), {"name": "", "arguments": ""})
                         function = piece.get("function") or {}
                         call["name"] += function.get("name") or ""
                         call["arguments"] += function.get("arguments") or ""
+                if self._muse:
+                    if finish_reason == "length" and (not visible or calls):
+                        raise BackendError(f"Muse-Glimmer reached llm.max_tokens ({limit}); raise the limit")
+                    if not visible and not calls:
+                        raise BackendError("Muse-Glimmer gave an empty answer")
                 for call in calls.values():
                     yield ToolCall(call["name"], _arguments(call["arguments"]))
                 return

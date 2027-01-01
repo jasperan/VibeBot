@@ -230,7 +230,7 @@ async def check(settings: Settings) -> int:
                 report(True, "services", ", ".join(settings.services))
             except BackendError as e:
                 report(False, "services", str(e))
-        await _check_models(engines, settings.voice.language, report)
+        await _check_models(engines, settings, report)
         await engines.close()
     except BackendError as e:
         report(False, "speech", str(e))
@@ -251,7 +251,7 @@ async def _token_owner(token: str) -> str:
     return f"works, the bot is {response.json()['username']}"
 
 
-async def _check_models(engines, language: str, report) -> None:
+async def _check_models(engines, settings: Settings, report) -> None:
     async def timed(what: str, engine, work) -> object:
         """Load the model first, so the time shown is what a conversation would see."""
         try:
@@ -264,7 +264,7 @@ async def _check_models(engines, language: str, report) -> None:
         report(True, what, f"{engine.name}, {time.monotonic() - started:.1f} s")
         return result
 
-    language = "en" if language == "auto" else language
+    language = "en" if settings.voice.language == "auto" else settings.voice.language
     sentence = CHECK_SENTENCES.get(language, CHECK_SENTENCES["en"])
 
     async def speak() -> bytes:
@@ -273,7 +273,9 @@ async def _check_models(engines, language: str, report) -> None:
     await timed(
         "language model",
         engines.llm,
-        lambda: engines.llm.complete([{"role": "user", "content": "Say hi."}], max_tokens=10),
+        lambda: engines.llm.complete(
+            [{"role": "user", "content": "Say hi."}], max_tokens=settings.llm.token_budget(10)
+        ),
     )
     speech = await timed("speech synthesis", engines.tts, speak)
     if not speech:  # nothing to recognise; still find out whether the recogniser loads

@@ -4,13 +4,15 @@ discord:
   token: "YOUR_DISCORD_BOT_TOKEN"   # or set the DISCORD_TOKEN environment variable
 
 llm:
-  backend: ollama                   # ollama, or openai for vLLM, llama.cpp, LM Studio, ...
+  backend: ollama                   # ollama | openai | muse-glimmer
   base_url: http://localhost:11434  # openai servers: include /v1
   model: qwen3.5:4b
   max_tokens: 200
   temperature: 0.5                  # higher is livelier, but mixes up requests for music more often
   # api_key: ""
   # system_prompt: "You are VibeBot, ..."
+
+# For Muse-Glimmer, replace the entire llm: block with the one in docs/backends.md.
 
 voice:
   # Hearing. local runs Whisper inside the bot.
