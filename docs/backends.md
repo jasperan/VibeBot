@@ -23,7 +23,8 @@ llm:
 
 [Muse-Glimmer](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-1.9bpw-OR)
 is an opt-in, text-only model. Run it on its own ExLlamaV3 server through TabbyAPI (about 8.7 GB of free GPU memory),
-not Ollama or llama.cpp. Replace the `llm:` block in `config.yaml`:
+not Ollama or llama.cpp. Add `--served-model-name muse-glimmer --port 8020 --disable-auth true --max-seq-len 32768` to the
+model page's TabbyAPI start command, and keep it on `127.0.0.1`, because it has no login. Replace the `llm:` block in `config.yaml`:
 
 ```yaml
 llm:
