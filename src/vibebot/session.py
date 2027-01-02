@@ -493,4 +493,6 @@ class Session:
         self._wake()
 
     async def recap(self) -> str:
-        return await self._engines.llm.complete(self.history.recap_request(), max_tokens=300)
+        return await self._engines.llm.complete(
+            self.history.recap_request(), max_tokens=self._settings.llm.token_budget(300)
+        )

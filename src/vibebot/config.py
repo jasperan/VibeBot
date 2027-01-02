@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 PLACEHOLDER_TOKEN = "YOUR_DISCORD_BOT_TOKEN"
+MUSE_GLIMMER = "muse-glimmer"
 
 DEFAULT_PERSONA = (
     "You are VibeBot, one of the friends in a Discord voice channel. You chat, joke, tell stories, have "
@@ -54,13 +55,16 @@ class VoiceSettings:
 
 @dataclass
 class LLMSettings:
-    backend: str = "ollama"  # ollama | openai
+    backend: str = "ollama"  # ollama | openai | muse-glimmer
     base_url: str = "http://localhost:11434"
     model: str = "qwen3.5:4b"
     max_tokens: int = 200
     temperature: float = 0.5
     system_prompt: str = DEFAULT_PERSONA
     api_key: str = ""
+
+    def token_budget(self, short_limit: int) -> int:
+        return self.max_tokens if self.backend == MUSE_GLIMMER else short_limit
 
 
 @dataclass
@@ -94,7 +98,7 @@ CHOICES = {
     "voice.tts_backend": ("local", "openai", "vibevoice"),
     "voice.asr_device": ("cpu", "cuda"),
     "voice.reply_when": ("auto", "always", "named"),
-    "llm.backend": ("ollama", "openai"),
+    "llm.backend": ("ollama", "openai", MUSE_GLIMMER),
 }
 RANGES = {
     "voice.vad_aggressiveness": (0, 3),
@@ -130,7 +134,12 @@ def parse(raw: dict | None) -> Settings:
     raw = raw or {}
     if not isinstance(raw, dict):
         raise ConfigError("the config must be a set of sections (discord:, voice:, llm:, ...)")
-    settings = _section(Settings, _with_pre_0_2_defaults(raw), "")
+    raw = _with_pre_0_2_defaults(raw)
+    llm = raw.get("llm")
+    if isinstance(llm, dict) and llm.get("backend") == MUSE_GLIMMER:
+        defaults = {"base_url": "http://127.0.0.1:8020/v1", "model": MUSE_GLIMMER, "max_tokens": 4096}
+        raw["llm"] = {**llm, **{key: value for key, value in defaults.items() if llm.get(key) is None}}
+    settings = _section(Settings, raw, "")
     for name, allowed in CHOICES.items():
         if (value := _get(settings, name)) not in allowed:
             raise ConfigError(f"{name} is {value!r}; use one of: {', '.join(allowed)}")

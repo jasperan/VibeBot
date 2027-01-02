@@ -8,7 +8,7 @@ import sys
 import pytest
 from aiohttp import web
 
-from vibebot import asr, tts
+from vibebot import asr, config, tts
 from vibebot.config import LLMSettings, ServiceSettings, VoiceSettings
 from vibebot.errors import BackendError
 from vibebot.llm import ChatModel, ToolCall
@@ -89,6 +89,55 @@ async def test_openai_streams_tool_calls_in_pieces_and_drops_options_a_server_re
     assert await collect(model.stream(MESSAGES)) == expected
     assert await collect(model.stream(MESSAGES)) == expected
     assert ["chat_template_kwargs" in r for r in requests] == [True, False, False]
+
+
+def test_muse_glimmer_is_opt_in_and_uses_the_configured_url():
+    assert config.parse(None).llm == LLMSettings()
+    assert config.parse(None).llm.token_budget(10) == 10
+    settings = config.parse({"llm": {"backend": "muse-glimmer"}})
+    assert settings.llm.base_url == "http://127.0.0.1:8020/v1"
+    assert settings.llm.model == "muse-glimmer"
+    assert settings.llm.max_tokens == 4096
+    assert settings.voice == VoiceSettings()
+    override = config.parse({"llm": {"backend": "muse-glimmer", "base_url": "http://127.0.0.1:18020/v1"}})
+    assert override.llm.base_url == "http://127.0.0.1:18020/v1"
+
+
+async def test_muse_glimmer_streams_only_visible_text_and_reports_token_exhaustion(serve):
+    requests = []
+
+    async def chat(request):
+        body = await request.json()
+        requests.append(body)
+        assert "Authorization" not in request.headers
+        assert body.keys() == {"model", "messages", "max_tokens", "stream", "reasoning_effort"}
+        assert body["model"] == "muse-glimmer"
+        assert body["reasoning_effort"] == "low"
+        assert body["stream"] is True
+        events = [{"delta": {"reasoning_content": "Private thoughts", "content": None}}]
+        if body["max_tokens"] == 1:
+            events.append({"delta": {}, "finish_reason": "length"})
+        else:
+            events.extend([{"delta": {"content": "Forty"}}, {"delta": {"content": "-two."}}])
+            events.append({"delta": {}, "finish_reason": "stop"})
+        return web.Response(
+            text="".join(f"data: {json.dumps({'choices': [event]})}\n\n" for event in events)
+            + "data: [DONE]\n\n",
+            content_type="text/event-stream",
+        )
+
+    host = await serve(v1__chat__completions=chat)
+    settings = config.parse({"llm": {"backend": "muse-glimmer", "base_url": f"http://{host}/v1"}})
+    model = ChatModel(settings.llm)
+    try:
+        await model.warm_up()
+        assert await collect(model.stream(MESSAGES)) == ["Forty", "-two."]
+        assert await model.complete(MESSAGES, max_tokens=settings.llm.token_budget(10)) == "Forty-two."
+        with pytest.raises(BackendError, match=r"Muse-Glimmer reached llm.max_tokens \(1\); raise the limit"):
+            await model.complete(MESSAGES, max_tokens=1)
+        assert [r["max_tokens"] for r in requests] == [4096, 4096, 4096, 1]
+    finally:
+        await model.close()
 
 
 async def test_earlier_tool_use_is_written_the_way_each_server_expects(serve):
